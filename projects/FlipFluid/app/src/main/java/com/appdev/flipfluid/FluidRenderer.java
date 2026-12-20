@@ -150,22 +150,22 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "  vec3 col = gold * (0.85 + 0.45 * diff)\n" +
             "           + bright * spec * 1.0\n" +
             "           + bright * front * 0.22;\n" +
-            // A cute smiley face painted on the front (+Z) face only.
-            // vLocal is the star's own xy in [-1,1]. Two oval eyes and a
-            // curved smile, in a dark warm brown that reads on gold.
+            // Classic Mario invincibility star: two tall dark eyes with a
+            // white vertical glint, and NO mouth. Front (+Z) face only.
             "  float faceAlpha = smoothstep(0.55, 0.85, vFacing);\n" +
-            "  vec2 e1 = (vLocal - vec2(-0.34, 0.16)) / vec2(0.16, 0.24);\n" +
-            "  vec2 e2 = (vLocal - vec2( 0.34, 0.16)) / vec2(0.16, 0.24);\n" +
-            "  float eye = 1.0 - smoothstep(0.85, 1.05, length(e1));\n" +
-            "  eye = max(eye, 1.0 - smoothstep(0.85, 1.05, length(e2)));\n" +
-            "  float my = vLocal.y + 0.36;\n" +
-            "  float mx = vLocal.x;\n" +
-            // U-shaped smile: corners rise as |mx| grows (arc=0 at the curve).
-            "  float arc = my - 1.05 * mx * mx;\n" +
-            "  float mouth = (1.0 - smoothstep(0.05, 0.11, abs(arc)))\n" +
-            "                * step(abs(mx), 0.42);\n" +
-            "  float ink = clamp(max(eye, mouth), 0.0, 1.0) * faceAlpha;\n" +
-            "  col = mix(col, vec3(0.20, 0.09, 0.02), ink);\n" +
+            "  vec2 e1 = (vLocal - vec2(-0.26, 0.12)) / vec2(0.115, 0.21);\n" +
+            "  vec2 e2 = (vLocal - vec2( 0.26, 0.12)) / vec2(0.115, 0.21);\n" +
+            "  float eye = max(1.0 - smoothstep(0.90, 1.06, length(e1)),\n" +
+            "                  1.0 - smoothstep(0.90, 1.06, length(e2)));\n" +
+            "  eye *= faceAlpha;\n" +
+            // Bright vertical highlight inside each eye (the "shiny" look).
+            "  vec2 g1 = (vLocal - vec2(-0.26, 0.17)) / vec2(0.035, 0.12);\n" +
+            "  vec2 g2 = (vLocal - vec2( 0.26, 0.17)) / vec2(0.035, 0.12);\n" +
+            "  float glint = max(1.0 - smoothstep(0.85, 1.1, length(g1)),\n" +
+            "                    1.0 - smoothstep(0.85, 1.1, length(g2)));\n" +
+            "  glint *= faceAlpha;\n" +
+            "  col = mix(col, vec3(0.10, 0.05, 0.02), eye);\n" +
+            "  col = mix(col, vec3(1.0, 0.98, 0.92), glint);\n" +
             "  gl_FragColor = vec4(col * pulse, 1.0);\n" +
             "}\n";
 
