@@ -158,11 +158,12 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "  vec2 e2 = (vLocal - vec2( 0.34, 0.16)) / vec2(0.16, 0.24);\n" +
             "  float eye = 1.0 - smoothstep(0.85, 1.05, length(e1));\n" +
             "  eye = max(eye, 1.0 - smoothstep(0.85, 1.05, length(e2)));\n" +
-            "  float my = vLocal.y + 0.34;\n" +
+            "  float my = vLocal.y + 0.36;\n" +
             "  float mx = vLocal.x;\n" +
-            "  float arc = my + 1.05 * mx * mx;\n" +
+            // U-shaped smile: corners rise as |mx| grows (arc=0 at the curve).
+            "  float arc = my - 1.05 * mx * mx;\n" +
             "  float mouth = (1.0 - smoothstep(0.05, 0.11, abs(arc)))\n" +
-            "                * step(abs(mx), 0.42) * step(my, 0.02);\n" +
+            "                * step(abs(mx), 0.42);\n" +
             "  float ink = clamp(max(eye, mouth), 0.0, 1.0) * faceAlpha;\n" +
             "  col = mix(col, vec3(0.20, 0.09, 0.02), ink);\n" +
             "  gl_FragColor = vec4(col * pulse, 1.0);\n" +
@@ -498,7 +499,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         // inside the flow instead of a decal pasted in front of it.
         float worldY = surfaceY / GRID_Y - 0.5f - 0.22f
                 + (float) Math.sin(t * 1.6) * 0.02f;
-        float starScale = 0.05f;
+        float starScale = 0.038f;
         float[] baseMVP = mvp;
 
         // Gentle sway instead of a full spin: keeps the smiley facing the
