@@ -41,6 +41,7 @@ FlipSolver::FlipSolver(int nx, int ny, int particleCount)
       m_h(1.0f),
       m_flipRatio(0.82f),
       m_shape(0),
+      m_activeCount(particleCount),
       m_aspect(0.5f), // sensible portrait default; overwritten by onSurfaceChanged
       m_heartTime(0.0f),
       m_particles(static_cast<std::size_t>(particleCount)),
@@ -53,6 +54,7 @@ FlipSolver::FlipSolver(int nx, int ny, int particleCount)
       m_p(static_cast<std::size_t>(nx * ny), 0.0f),
       m_div(static_cast<std::size_t>(nx * ny), 0.0f),
       m_fluid(static_cast<std::size_t>(nx * ny), 0),
+      m_solid(static_cast<std::size_t>(nx * ny), 0),
       m_count(static_cast<std::size_t>(nx * ny), 0) {
     reset();
 }
@@ -133,40 +135,46 @@ void FlipSolver::constrainToDomain(Particle& pt) const {
 
 void FlipSolver::reset() {
     if (m_shape == 1) {
-        // Rejection sampling: scatter particles across the WHOLE heart so the
-        // ruby gems fill the heart shape. Gravity is heavily reduced in this
-        // mode so they shimmer and swirl instead of collapsing to the cusp.
+        // Real liquid: seed a pool in the lower half of the heart. Gravity and
+        // the FLIP pressure solve then settle it into a level free surface that
+        // tilts with the phone, leaving the upper lobes visibly empty.
+        // Mirror sampling keeps the initial pool left/right symmetric.
         const float cx = static_cast<float>(m_nx) * 0.5f;
         const float cy = static_cast<float>(m_ny) * 0.5f + 1.0f;
         float scaleX, scaleY;
         heartScales(m_nx, m_ny, m_aspect, scaleX, scaleY);
         const float spanX = scaleX * 1.3f; // heart x reaches ~1.15 in normalised space
-        const float spanY = scaleY * 1.4f; // heart y reaches ~1.3 downward
-        // Mirror sampling: each accepted point is placed twice, at +dx and
-        // -dx about the centre, so the particle cloud — including its drift
-        // animation (mirrored phase) — is perfectly left/right symmetric. This
-        // guarantees level lobes regardless of the random seed.
+        const float yLow = cy - scaleY * 1.25f; // near the bottom cusp
+        const float yHigh = cy + scaleY * 0.15f;// a shallow pool in the lower half
         std::size_t index = 0;
-        auto place = [&](float px, float py, float phase) {
+        auto place = [&](float px, float py) {
             Particle& p = m_particles[index++];
             p.x = px; p.y = py;
             p.vx = 0.0f; p.vy = 0.0f;
             p.hx = px; p.hy = py;
-            p.phase = phase;
+            p.phase = rand01() * 6.2831853f;
         };
         int guard = 0;
-        while (index + 1 < m_particles.size() && guard < 400000) {
+        while (index + 1 < static_cast<std::size_t>(m_activeCount) && guard < 400000) {
             ++guard;
             const float dx = (rand01() * 2.0f - 1.0f) * spanX;
-            const float y = cy + (rand01() * 2.0f - 1.0f) * spanY;
+            const float y = yLow + rand01() * (yHigh - yLow);
             if (!insideDomain(cx + dx, y)) continue;
-            const float phase = rand01() * 6.2831853f;
-            place(cx + dx, y, phase);
-            place(cx - dx, y, phase);
+            place(cx + dx, y);
+            place(cx - dx, y);
         }
-        // Fallback for any leftover slot: centre of the heart.
-        while (index < m_particles.size()) {
-            place(cx, cy, rand01() * 6.2831853f);
+        // Fallback for any leftover slot: bottom centre of the heart.
+        while (index < static_cast<std::size_t>(m_activeCount)) {
+            place(cx, yLow + 0.5f);
+        }
+        // Inactive particles (heart renders only the first HEART_PARTICLES)
+        // are parked outside the domain so they can never influence anything.
+        for (std::size_t i = static_cast<std::size_t>(m_activeCount); i < m_particles.size(); ++i) {
+            Particle& p = m_particles[i];
+            p.x = -100.0f; p.y = -100.0f;
+            p.vx = 0.0f; p.vy = 0.0f;
+            p.hx = p.x; p.hy = p.y;
+            p.phase = 0.0f;
         }
     } else {
         // Dam-break style initial block in the lower-left area.
@@ -216,7 +224,23 @@ void FlipSolver::clearGrid() {
 
 void FlipSolver::markFluidCells() {
     std::fill(m_fluid.begin(), m_fluid.end(), 0);
-    for (const Particle& pt : m_particles) {
+    std::fill(m_solid.begin(), m_solid.end(), 0);
+    // Heart mode: every cell whose centre lies OUTSIDE the heart is a solid
+    // wall, not air. This distinction is essential — treating the sloped wall
+    // as a free surface (p=0) lets the liquid leak sideways and collapse into
+    // the cusp. Solid walls use Neumann pressure so they hold a water column.
+    if (m_shape == 1) {
+        for (int j = 0; j < m_ny; ++j) {
+            for (int i = 0; i < m_nx; ++i) {
+                if (!insideDomain(static_cast<float>(i) + 0.5f,
+                                  static_cast<float>(j) + 0.5f)) {
+                    m_solid[pIdx(i, j)] = 1;
+                }
+            }
+        }
+    }
+    for (int idx = 0; idx < m_activeCount; ++idx) {
+        const Particle& pt = m_particles[idx];
         int i = static_cast<int>(std::floor(pt.x));
         int j = static_cast<int>(std::floor(pt.y));
         i = std::max(0, std::min(m_nx - 1, i));
@@ -231,17 +255,27 @@ void FlipSolver::markFluidCells() {
     for (int j = 0; j < m_ny; ++j) {
         for (int i = 0; i < m_nx; ++i) {
             if (!m_fluid[pIdx(i, j)]) continue;
-            if (i > 0) dilated[pIdx(i - 1, j)] = 1;
-            if (i < m_nx - 1) dilated[pIdx(i + 1, j)] = 1;
-            if (j > 0) dilated[pIdx(i, j - 1)] = 1;
-            if (j < m_ny - 1) dilated[pIdx(i, j + 1)] = 1;
+            const int nbs[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+            for (const auto& nb : nbs) {
+                const int ni = i + nb[0], nj = j + nb[1];
+                if (ni < 0 || ni >= m_nx || nj < 0 || nj >= m_ny) continue;
+                // In heart mode the pressure domain must not spill past the
+                // sloped wall: cells whose centre is outside the heart stay
+                // air (p=0), so the liquid is backed by the wall instead of
+                // leaking through it and jittering against constrainToDomain.
+                if (m_shape == 1 &&
+                    !insideDomain(static_cast<float>(ni) + 0.5f,
+                                  static_cast<float>(nj) + 0.5f)) continue;
+                dilated[pIdx(ni, nj)] = 1;
+            }
         }
     }
     m_fluid.swap(dilated);
 }
 
 void FlipSolver::particlesToGrid() {
-    for (const Particle& pt : m_particles) {
+    for (int idx = 0; idx < m_activeCount; ++idx) {
+        const Particle& pt = m_particles[idx];
         const float px = pt.x;
         const float py = pt.y;
 
@@ -322,14 +356,27 @@ void FlipSolver::applyForces(float gx, float gy, float dt) {
 }
 
 void FlipSolver::project(int iterations) {
-    // Solid walls: no normal flow through the boundary.
+    const bool heart = (m_shape == 1);
+    // Solid walls: no normal flow through the boundary. For the heart the
+    // container wall is the set of solid cells; for the rectangle it is the
+    // grid border (solid mask stays empty there).
     for (int j = 0; j < m_ny; ++j) {
-        m_u[uIdx(0, j)] = 0.0f;
-        m_u[uIdx(m_nx, j)] = 0.0f;
+        for (int i = 0; i <= m_nx; ++i) {
+            if (i == 0 || i == m_nx ||
+                (heart && ((i > 0 && m_solid[pIdx(i - 1, j)]) ||
+                           (i < m_nx && m_solid[pIdx(i, j)])))) {
+                m_u[uIdx(i, j)] = 0.0f;
+            }
+        }
     }
     for (int i = 0; i < m_nx; ++i) {
-        m_v[vIdx(i, 0)] = 0.0f;
-        m_v[vIdx(i, m_ny)] = 0.0f;
+        for (int j = 0; j <= m_ny; ++j) {
+            if (j == 0 || j == m_ny ||
+                (heart && ((j > 0 && m_solid[pIdx(i, j - 1)]) ||
+                           (j < m_ny && m_solid[pIdx(i, j)])))) {
+                m_v[vIdx(i, j)] = 0.0f;
+            }
+        }
     }
 
     // Divergence of the MAC grid, computed only where fluid exists.
@@ -343,16 +390,23 @@ void FlipSolver::project(int iterations) {
         }
     }
 
-    // Free-surface pressure solve:
-    //  - air cells are held at p = 0 (Dirichlet) -> a real free surface;
-    //  - solid walls use mirrored Neumann (neighbour pressure = own pressure);
-    //  - m_p is warm-started from last frame, which converges far faster.
-    // SOR (omega > 1) is used because plain Jacobi needs hundreds of sweeps
-    // on a 48x72 grid; with too few sweeps the hydrostatic pressure never
-    // builds up and gravity simply squashes all particles into one line.
+    // Pressure solve:
+    //  - fluid cells: solved (SOR);
+    //  - air cells (inside container, no fluid): p = 0 -> free surface;
+    //  - solid cells (outside container wall): mirrored Neumann, neighbour
+    //    pressure = own pressure, so the wall holds a hydrostatic column
+    //    instead of letting the liquid drain into it.
     for (int c = 0; c < m_nx * m_ny; ++c) {
         if (!m_fluid[c]) m_p[c] = 0.0f;
     }
+
+    auto neighbourPressure = [&](int i, int j, float self) -> float {
+        if (i < 0 || i >= m_nx || j < 0 || j >= m_ny) return self; // grid border = wall
+        const int c = pIdx(i, j);
+        if (m_solid[c]) return self;             // Neumann wall
+        if (!m_fluid[c]) return 0.0f;            // Dirichlet free surface
+        return m_p[c];
+    };
 
     const float h2 = m_h * m_h;
     const float omega = 1.7f;
@@ -361,45 +415,37 @@ void FlipSolver::project(int iterations) {
             for (int i = 0; i < m_nx; ++i) {
                 const int c = pIdx(i, j);
                 if (!m_fluid[c]) continue;
-
                 const float self = m_p[c];
-                const float pl = (i > 0)
-                        ? (m_fluid[pIdx(i - 1, j)] ? m_p[pIdx(i - 1, j)] : 0.0f)
-                        : self;
-                const float pr = (i < m_nx - 1)
-                        ? (m_fluid[pIdx(i + 1, j)] ? m_p[pIdx(i + 1, j)] : 0.0f)
-                        : self;
-                const float pb = (j > 0)
-                        ? (m_fluid[pIdx(i, j - 1)] ? m_p[pIdx(i, j - 1)] : 0.0f)
-                        : self;
-                const float pt = (j < m_ny - 1)
-                        ? (m_fluid[pIdx(i, j + 1)] ? m_p[pIdx(i, j + 1)] : 0.0f)
-                        : self;
-
+                const float pl = neighbourPressure(i - 1, j, self);
+                const float pr = neighbourPressure(i + 1, j, self);
+                const float pb = neighbourPressure(i, j - 1, self);
+                const float pt = neighbourPressure(i, j + 1, self);
                 const float target = (pl + pr + pb + pt - m_div[c] * h2) * 0.25f;
                 m_p[c] = self + omega * (target - self);
             }
         }
     }
 
-    // Subtract the pressure gradient on fluid-adjacent faces only.
+    // Subtract the pressure gradient on fluid-adjacent faces only. A wall
+    // neighbour contributes the fluid side's own pressure (zero gradient),
+    // an air neighbour contributes 0.
     for (int j = 0; j < m_ny; ++j) {
         for (int i = 1; i < m_nx; ++i) {
-            const bool fl = m_fluid[pIdx(i - 1, j)] != 0;
-            const bool fr = m_fluid[pIdx(i, j)] != 0;
+            const int cl = pIdx(i - 1, j), cr = pIdx(i, j);
+            const bool fl = m_fluid[cl] != 0, fr = m_fluid[cr] != 0;
             if (!fl && !fr) continue;
-            const float pL = fl ? m_p[pIdx(i - 1, j)] : 0.0f;
-            const float pR = fr ? m_p[pIdx(i, j)] : 0.0f;
+            const float pL = fl ? m_p[cl] : (m_solid[cl] ? m_p[cr] : 0.0f);
+            const float pR = fr ? m_p[cr] : (m_solid[cr] ? m_p[cl] : 0.0f);
             m_u[uIdx(i, j)] -= (pR - pL) / m_h;
         }
     }
     for (int j = 1; j < m_ny; ++j) {
         for (int i = 0; i < m_nx; ++i) {
-            const bool fb = m_fluid[pIdx(i, j - 1)] != 0;
-            const bool ft = m_fluid[pIdx(i, j)] != 0;
+            const int cb = pIdx(i, j - 1), ct = pIdx(i, j);
+            const bool fb = m_fluid[cb] != 0, ft = m_fluid[ct] != 0;
             if (!fb && !ft) continue;
-            const float pB = fb ? m_p[pIdx(i, j - 1)] : 0.0f;
-            const float pT = ft ? m_p[pIdx(i, j)] : 0.0f;
+            const float pB = fb ? m_p[cb] : (m_solid[cb] ? m_p[ct] : 0.0f);
+            const float pT = ft ? m_p[ct] : (m_solid[ct] ? m_p[cb] : 0.0f);
             m_v[vIdx(i, j)] -= (pT - pB) / m_h;
         }
     }
@@ -446,7 +492,8 @@ void FlipSolver::gridToParticles(float flipRatio) {
         return result;
     };
 
-    for (Particle& pt : m_particles) {
+    for (int idx = 0; idx < m_activeCount; ++idx) {
+        Particle& pt = m_particles[idx];
         const float oldVx = pt.vx;
         const float oldVy = pt.vy;
 
@@ -473,7 +520,8 @@ void FlipSolver::relaxParticles() {
     // toward the emptiest neighbour, holding ~3 particles/cell => ~2/5 screen.
     const int target = 4;
     std::fill(m_count.begin(), m_count.end(), 0);
-    for (const Particle& pt : m_particles) {
+    for (int idx = 0; idx < m_activeCount; ++idx) {
+        const Particle& pt = m_particles[idx];
         int i = static_cast<int>(std::floor(pt.x));
         int j = static_cast<int>(std::floor(pt.y));
         i = std::max(0, std::min(m_nx - 1, i));
@@ -482,7 +530,8 @@ void FlipSolver::relaxParticles() {
     }
 
     const float maxShift = 0.50f;
-    for (Particle& pt : m_particles) {
+    for (int idx = 0; idx < m_activeCount; ++idx) {
+        Particle& pt = m_particles[idx];
         int i = static_cast<int>(std::floor(pt.x));
         int j = static_cast<int>(std::floor(pt.y));
         i = std::max(0, std::min(m_nx - 1, i));
@@ -525,7 +574,8 @@ void FlipSolver::relaxParticles() {
 
 void FlipSolver::advect(float dt) {
     const float maxSpeed = 6.0f;
-    for (Particle& pt : m_particles) {
+    for (int idx = 0; idx < m_activeCount; ++idx) {
+        Particle& pt = m_particles[idx];
         pt.vx *= 0.99f;
         pt.vy *= 0.99f;
 
@@ -543,50 +593,10 @@ void FlipSolver::advect(float dt) {
     }
 }
 
-void FlipSolver::stepHeart(float gx, float gy, float dt) {
-    // Gravity-driven fluid inside the heart. The gravity vector (gx,gy) sets
-    // a BOUNDED target offset for the whole cloud: target = home + gravity*A.
-    // Particles follow their target with a spring + damping. This gives the
-    // behaviour of liquid in a tilted container:
-    //   - tilt/shake changes gravity -> the target moves -> gems flow that way;
-    //   - the offset is bounded (never accumulates), so gems never pile up
-    //     against the boundary or collapse into a dense blob;
-    //   - per-particle home keeps the cloud evenly spread across the heart;
-    //   - damping gives coherent, calm motion (no snap-together clumps).
-    // This is deliberately NOT the FLIP pipeline (no pressure projection or
-    // density relaxation), which is what caused sinking and clumping before.
-    float scaleX, scaleY;
-    heartScales(m_nx, m_ny, m_aspect, scaleX, scaleY);
-
-    const float spring = 0.14f;   // follow the moving target closely
-    const float damping = 0.82f;  // smooth, coherent, no abrupt clumping
-    const float ampX = 4.5f;      // max horizontal drift (grid units)
-    const float ampY = 3.5f;      // max vertical drift (grid units)
-
-    // Clamp gravity magnitude so an aggressive shake stays bounded.
-    const float gmag = std::sqrt(gx * gx + gy * gy);
-    const float gscale = (gmag > 1.5f) ? (1.5f / gmag) : 1.0f;
-    const float offX = gx * gscale * ampX;
-    const float offY = gy * gscale * ampY;
-
-    for (Particle& pt : m_particles) {
-        const float targetX = pt.hx + offX;
-        const float targetY = pt.hy + offY;
-        pt.vx = pt.vx * damping + (targetX - pt.x) * spring * (1.0f - damping);
-        pt.vy = pt.vy * damping + (targetY - pt.y) * spring * (1.0f - damping);
-
-        pt.x += pt.vx * dt;
-        pt.y += pt.vy * dt;
-        constrainToDomain(pt);
-    }
-}
-
 void FlipSolver::step(float gx, float gy, float dt) {
-    if (m_shape == 1) {
-        // Gravity-driven heart fluid (no FLIP pressure/relaxation).
-        stepHeart(gx, gy, dt);
-        return;
-    }
+    // Both shapes run the same FLIP pipeline so gravity produces a real,
+    // tiltable free surface. The container geometry is enforced solely by
+    // insideDomain()/constrainToDomain() (rectangular walls vs. heart curve).
     clearGrid();
     markFluidCells();
     particlesToGrid();

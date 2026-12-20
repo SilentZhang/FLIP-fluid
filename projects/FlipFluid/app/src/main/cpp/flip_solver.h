@@ -30,7 +30,15 @@ public:
     void reset();
 
     // 0 = rectangular container, 1 = heart-shaped container.
-    void setShape(int shape) { m_shape = shape; reset(); }
+    void setShape(int shape) {
+        m_shape = shape;
+        const int total = static_cast<int>(m_particles.size());
+        // The heart renders only the first HEART_PARTICLES (1800) so the liquid
+        // has enough volume to form a visible surface; run physics on the same
+        // subset. Keep this in sync with FluidRenderer.HEART_PARTICLES.
+        m_activeCount = (shape == 1) ? (total < 1800 ? total : 1800) : total;
+        reset();
+    }
     int shape() const { return m_shape; }
 
     // Screen aspect ratio (width / height). The renderer stretches the nx x ny
@@ -50,6 +58,7 @@ private:
     float m_h;
     float m_flipRatio;
     int m_shape;              // 0 = rectangle, 1 = heart
+    int m_activeCount;        // particles participating in physics (600 for heart)
     float m_aspect;           // screen width / height, for heart aspect compensation
     float m_heartTime;        // animation clock for the calm heart drift
 
@@ -64,6 +73,7 @@ private:
     std::vector<float> m_p;       // pressure at cell centres : nx * ny
     std::vector<float> m_div;     // divergence at cell centres : nx * ny
     std::vector<unsigned char> m_fluid; // 1 where a cell contains fluid : nx * ny
+    std::vector<unsigned char> m_solid; // 1 where a cell is OUTSIDE the container (wall) : nx * ny
     std::vector<int> m_count;     // particles per cell, for density relaxation : nx * ny
 
     int uIdx(int i, int j) const { return j * (m_nx + 1) + i; }
@@ -78,10 +88,6 @@ private:
     void gridToParticles(float flipRatio);
     void advect(float dt);
     void relaxParticles();
-    // Heart mode uses a calm, independent drift instead of the FLIP pipeline:
-    // particles stay spread across the heart, gently hovering near their home
-    // spot with a slow swirl, so they never collapse to the bottom or clump.
-    void stepHeart(float gx, float gy, float dt);
 
     // Signed value of the heart implicit curve at a world-space point.
     // Negative inside, positive outside. Units are grid cells.

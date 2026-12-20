@@ -23,7 +23,9 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     public static final int PARTICLES = 4200;
     // Heart mode renders only a subset so individual gems are visible and the
     // flow reads clearly; blue rectangle keeps the full dense fluid.
-    private static final int HEART_PARTICLES = 600;
+    // Real liquid surface: enough particles to fill the lower half of the heart
+    // so a visible free surface forms instead of a tiny puddle at the cusp.
+    private static final int HEART_PARTICLES = 1800;
     // Up to four simultaneous ripples in 2D.
     private static final int MAX_RIPPLES = 4;
     private static final long RIPPLE_LIFETIME_NS = 2_600_000_000L;
@@ -408,7 +410,10 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         lastFrameNanos = now;
 
         if (handle != 0) {
-            final float forceScale = (mode == 1) ? 1.0f : 0.18f;
+            // Both modes now run the same FLIP solver, so they share the same
+            // gravity scale. The heart's old 1.0 was for a spring animation and
+            // would blow up the pressure solve.
+            final float forceScale = 0.18f;
             FluidNative.nativeStep(
                     handle,
                     gravityX * forceScale,
@@ -416,10 +421,11 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
                     frameScale);
             FluidNative.nativeGetParticles(handle, particleData);
             // Track the liquid surface (top of the particle mass) so the
-            // lucky star can float half-submerged on it. Use a high percentile
-            // rather than the raw max to ignore a few stray splashes.
+            // lucky star can float half-submerged on it. Heart mode parks its
+            // inactive particles at -100, so only scan the active subset.
+            final int active = (mode == 1) ? HEART_PARTICLES : PARTICLES;
             float top = 0f;
-            for (int i = 0; i < PARTICLES; i++) {
+            for (int i = 0; i < active; i++) {
                 float y = particleData[i * 3 + 1];
                 if (y > top) top = y;
             }
