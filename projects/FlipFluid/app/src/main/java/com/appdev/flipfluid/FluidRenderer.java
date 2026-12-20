@@ -1,0 +1,210 @@
+package com.appdev.flipfluid;
+
+import android.opengl.GLES20;
+import android.opengl.GLSurfaceView;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
+
+/** OpenGL ES 2.0 renderer that steps the FLIP solver and draws its particles. */
+public class FluidRenderer implements GLSurfaceView.Renderer {
+
+    public static final int GRID_X = 48;
+    public static final int GRID_Y = 72;
+    public static final int PARTICLES = 4200;
+
+    private static final String VERTEX_SHADER =
+            "attribute vec2 aPos;\n" +
+            "attribute float aSpeed;\n" +
+            "uniform vec2 uDomain;\n" +
+            "uniform float uPointSize;\n" +
+            "varying float vSpeed;\n" +
+            "void main() {\n" +
+            "  vec2 ndc = (aPos / uDomain) * 2.0 - 1.0;\n" +
+            "  gl_Position = vec4(ndc, 0.0, 1.0);\n" +
+            "  gl_PointSize = uPointSize;\n" +
+            "  vSpeed = aSpeed;\n" +
+            "}\n";
+
+    private static final String FRAGMENT_SHADER =
+            "precision mediump float;\n" +
+            "varying float vSpeed;\n" +
+            "void main() {\n" +
+            "  vec2 c = gl_PointCoord - vec2(0.5);\n" +
+            "  float d = length(c);\n" +
+            "  if (d > 0.5) discard;\n" +
+            "  float alpha = 1.0 - smoothstep(0.30, 0.5, d);\n" +
+            "  vec3 calm = vec3(0.10, 0.50, 0.95);\n" +
+            "  vec3 fast = vec3(0.70, 0.95, 1.00);\n" +
+            "  vec3 color = mix(calm, fast, clamp(vSpeed * 0.30, 0.0, 1.0));\n" +
+            "  gl_FragColor = vec4(color, alpha * 0.9);\n" +
+            "}\n";
+
+    private final float[] particleData = new float[PARTICLES * 3];
+    private final FloatBuffer vertexBuffer;
+
+    private int program = 0;
+    private int aPos = -1;
+    private int aSpeed = -1;
+    private int uDomain = -1;
+    private int uPointSize = -1;
+    private int vbo = 0;
+
+    private long handle = 0;
+    private volatile float gravityX = 0.0f;
+    private volatile float gravityY = -1.0f;
+    private float pointSize = 4.0f;
+    private long lastFrameNanos = 0;
+
+    public FluidRenderer() {
+        ByteBuffer buffer = ByteBuffer.allocateDirect(particleData.length * 4);
+        buffer.order(ByteOrder.nativeOrder());
+        vertexBuffer = buffer.asFloatBuffer();
+    }
+
+    public void setGravity(float gx, float gy) {
+        this.gravityX = gx;
+        this.gravityY = gy;
+    }
+
+    public void reset() {
+        if (handle != 0) {
+            FluidNative.nativeReset(handle);
+        }
+    }
+
+    public void release() {
+        if (handle != 0) {
+            FluidNative.nativeDestroy(handle);
+            handle = 0;
+        }
+        if (vbo != 0) {
+            int[] buffers = new int[]{vbo};
+            GLES20.glDeleteBuffers(1, buffers, 0);
+            vbo = 0;
+        }
+    }
+
+    @Override
+    public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+        program = createProgram(VERTEX_SHADER, FRAGMENT_SHADER);
+        aPos = GLES20.glGetAttribLocation(program, "aPos");
+        aSpeed = GLES20.glGetAttribLocation(program, "aSpeed");
+        uDomain = GLES20.glGetUniformLocation(program, "uDomain");
+        uPointSize = GLES20.glGetUniformLocation(program, "uPointSize");
+
+        GLES20.glClearColor(0.03f, 0.04f, 0.09f, 1.0f);
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+        GLES20.glEnable(GLES20.GL_BLEND);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+
+        // Create a real vertex buffer object. The previous code used VBO-style
+        // offsets in glVertexAttribPointer without ever binding a buffer, which
+        // makes the Adreno driver read from address 0 and crash with SIGSEGV.
+        int[] buffers = new int[1];
+        GLES20.glGenBuffers(1, buffers, 0);
+        vbo = buffers[0];
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo);
+        GLES20.glBufferData(
+                GLES20.GL_ARRAY_BUFFER,
+                particleData.length * 4,
+                null,
+                GLES20.GL_DYNAMIC_DRAW);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+
+        if (handle == 0) {
+            handle = FluidNative.nativeCreate(GRID_X, GRID_Y, PARTICLES);
+        }
+        lastFrameNanos = 0;
+    }
+
+    @Override
+    public void onSurfaceChanged(GL10 gl, int width, int height) {
+        GLES20.glViewport(0, 0, width, height);
+        pointSize = Math.max(2.0f, (width / (float) GRID_X) * 2.6f);
+    }
+
+    @Override
+    public void onDrawFrame(GL10 gl) {
+        long now = System.nanoTime();
+        float frameScale = 1.0f;
+        if (lastFrameNanos != 0) {
+            frameScale = (now - lastFrameNanos) / 16666667.0f;
+            if (frameScale < 0.5f) frameScale = 0.5f;
+            if (frameScale > 2.0f) frameScale = 2.0f;
+        }
+        lastFrameNanos = now;
+
+        if (handle != 0) {
+            // Gravity in the solver is expressed in grid cells per frame^2.
+            final float forceScale = 0.18f;
+            FluidNative.nativeStep(
+                    handle,
+                    gravityX * forceScale,
+                    gravityY * forceScale,
+                    frameScale);
+            FluidNative.nativeGetParticles(handle, particleData);
+        }
+
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        GLES20.glUseProgram(program);
+        GLES20.glUniform2f(uDomain, GRID_X, GRID_Y);
+        GLES20.glUniform1f(uPointSize, pointSize);
+
+        // Upload this frame's particle data into the VBO (3 floats per
+        // particle: x, y, speed), then point attributes at VBO byte offsets.
+        vertexBuffer.clear();
+        vertexBuffer.put(particleData);
+        vertexBuffer.position(0);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo);
+        GLES20.glBufferData(
+                GLES20.GL_ARRAY_BUFFER,
+                particleData.length * 4,
+                vertexBuffer,
+                GLES20.GL_DYNAMIC_DRAW);
+
+        GLES20.glEnableVertexAttribArray(aPos);
+        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 12, 0);
+        GLES20.glEnableVertexAttribArray(aSpeed);
+        GLES20.glVertexAttribPointer(aSpeed, 1, GLES20.GL_FLOAT, false, 12, 8);
+
+        GLES20.glDrawArrays(GLES20.GL_POINTS, 0, PARTICLES);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+
+        GLES20.glDisableVertexAttribArray(aPos);
+        GLES20.glDisableVertexAttribArray(aSpeed);
+    }
+
+    private static int createProgram(String vertexSource, String fragmentSource) {
+        int vertexShader = compileShader(GLES20.GL_VERTEX_SHADER, vertexSource);
+        int fragmentShader = compileShader(GLES20.GL_FRAGMENT_SHADER, fragmentSource);
+        int prog = GLES20.glCreateProgram();
+        GLES20.glAttachShader(prog, vertexShader);
+        GLES20.glAttachShader(prog, fragmentShader);
+        GLES20.glLinkProgram(prog);
+        int[] linked = new int[1];
+        GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, linked, 0);
+        if (linked[0] == 0) {
+            String log = GLES20.glGetProgramInfoLog(prog);
+            throw new RuntimeException("Failed to link GL program: " + log);
+        }
+        return prog;
+    }
+
+    private static int compileShader(int type, String source) {
+        int shader = GLES20.glCreateShader(type);
+        GLES20.glShaderSource(shader, source);
+        GLES20.glCompileShader(shader);
+        int[] compiled = new int[1];
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, compiled, 0);
+        if (compiled[0] == 0) {
+            String log = GLES20.glGetShaderInfoLog(shader);
+            throw new RuntimeException("Failed to compile shader: " + log);
+        }
+        return shader;
+    }
+}

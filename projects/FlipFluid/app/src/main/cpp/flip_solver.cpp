@@ -1,0 +1,299 @@
+#include "flip_solver.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
+namespace {
+
+float rand01() {
+    return static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX);
+}
+
+} // namespace
+
+FlipSolver::FlipSolver(int nx, int ny, int particleCount)
+    : m_nx(nx),
+      m_ny(ny),
+      m_h(1.0f),
+      m_flipRatio(0.95f),
+      m_particles(static_cast<std::size_t>(particleCount)),
+      m_u(static_cast<std::size_t>((nx + 1) * ny), 0.0f),
+      m_v(static_cast<std::size_t>(nx * (ny + 1)), 0.0f),
+      m_uPrev(static_cast<std::size_t>((nx + 1) * ny), 0.0f),
+      m_vPrev(static_cast<std::size_t>(nx * (ny + 1)), 0.0f),
+      m_uw(static_cast<std::size_t>((nx + 1) * ny), 0.0f),
+      m_vw(static_cast<std::size_t>(nx * (ny + 1)), 0.0f),
+      m_p(static_cast<std::size_t>(nx * ny), 0.0f),
+      m_div(static_cast<std::size_t>(nx * ny), 0.0f) {
+    reset();
+}
+
+FlipSolver::~FlipSolver() = default;
+
+void FlipSolver::reset() {
+    // Dam-break style initial block in the lower-left area.
+    const float spacing = 0.72f;
+    const float left = 2.0f;
+    const float right = m_nx * 0.80f;
+    const float bottom = 2.0f;
+    const float top = m_ny * 0.55f;
+
+    std::size_t index = 0;
+    for (float y = bottom; y < top; y += spacing) {
+        for (float x = left; x < right; x += spacing) {
+            if (index >= m_particles.size()) break;
+            Particle& p = m_particles[index++];
+            p.x = x + rand01() * 0.16f;
+            p.y = y + rand01() * 0.16f;
+            p.vx = 0.0f;
+            p.vy = 0.0f;
+        }
+    }
+    // Place any remaining particles randomly inside the same block.
+    while (index < m_particles.size()) {
+        Particle& p = m_particles[index++];
+        p.x = left + rand01() * (right - left);
+        p.y = bottom + rand01() * (top - bottom);
+        p.vx = 0.0f;
+        p.vy = 0.0f;
+    }
+    clearGrid();
+}
+
+void FlipSolver::clearGrid() {
+    std::fill(m_u.begin(), m_u.end(), 0.0f);
+    std::fill(m_v.begin(), m_v.end(), 0.0f);
+    std::fill(m_uw.begin(), m_uw.end(), 0.0f);
+    std::fill(m_vw.begin(), m_vw.end(), 0.0f);
+    std::fill(m_p.begin(), m_p.end(), 0.0f);
+    std::fill(m_div.begin(), m_div.end(), 0.0f);
+}
+
+void FlipSolver::particlesToGrid() {
+    for (const Particle& pt : m_particles) {
+        const float px = pt.x;
+        const float py = pt.y;
+
+        // u-faces live at (i, j + 0.5)
+        int i0 = static_cast<int>(std::floor(px));
+        int j0 = static_cast<int>(std::floor(py - 0.5f));
+        float fx = px - static_cast<float>(i0);
+        float fy = (py - 0.5f) - static_cast<float>(j0);
+        float w[4] = {
+            (1.0f - fx) * (1.0f - fy),
+            fx * (1.0f - fy),
+            (1.0f - fx) * fy,
+            fx * fy
+        };
+        int ii[4] = {i0, i0 + 1, i0, i0 + 1};
+        int jj[4] = {j0, j0, j0 + 1, j0 + 1};
+        for (int k = 0; k < 4; ++k) {
+            if (ii[k] >= 0 && ii[k] <= m_nx && jj[k] >= 0 && jj[k] < m_ny) {
+                const int id = uIdx(ii[k], jj[k]);
+                m_u[id] += pt.vx * w[k];
+                m_uw[id] += w[k];
+            }
+        }
+
+        // v-faces live at (i + 0.5, j)
+        i0 = static_cast<int>(std::floor(px - 0.5f));
+        j0 = static_cast<int>(std::floor(py));
+        fx = (px - 0.5f) - static_cast<float>(i0);
+        fy = py - static_cast<float>(j0);
+        w[0] = (1.0f - fx) * (1.0f - fy);
+        w[1] = fx * (1.0f - fy);
+        w[2] = (1.0f - fx) * fy;
+        w[3] = fx * fy;
+        ii[0] = i0; ii[1] = i0 + 1; ii[2] = i0;     ii[3] = i0 + 1;
+        jj[0] = j0; jj[1] = j0;     jj[2] = j0 + 1; jj[3] = j0 + 1;
+        for (int k = 0; k < 4; ++k) {
+            if (ii[k] >= 0 && ii[k] < m_nx && jj[k] >= 0 && jj[k] <= m_ny) {
+                const int id = vIdx(ii[k], jj[k]);
+                m_v[id] += pt.vy * w[k];
+                m_vw[id] += w[k];
+            }
+        }
+    }
+
+    for (std::size_t i = 0; i < m_u.size(); ++i) {
+        if (m_uw[i] > 1e-6f) m_u[i] /= m_uw[i];
+    }
+    for (std::size_t i = 0; i < m_v.size(); ++i) {
+        if (m_vw[i] > 1e-6f) m_v[i] /= m_vw[i];
+    }
+
+    // Snapshot for the FLIP delta (velocity before forces/projection).
+    m_uPrev = m_u;
+    m_vPrev = m_v;
+}
+
+void FlipSolver::applyForces(float gx, float gy, float dt) {
+    for (int j = 0; j < m_ny; ++j) {
+        for (int i = 1; i < m_nx; ++i) {
+            m_u[uIdx(i, j)] += gx * dt;
+        }
+    }
+    for (int j = 1; j < m_ny; ++j) {
+        for (int i = 0; i < m_nx; ++i) {
+            m_v[vIdx(i, j)] += gy * dt;
+        }
+    }
+}
+
+void FlipSolver::project(int iterations) {
+    // Solid walls: no normal flow through the boundary.
+    for (int j = 0; j < m_ny; ++j) {
+        m_u[uIdx(0, j)] = 0.0f;
+        m_u[uIdx(m_nx, j)] = 0.0f;
+    }
+    for (int i = 0; i < m_nx; ++i) {
+        m_v[vIdx(i, 0)] = 0.0f;
+        m_v[vIdx(i, m_ny)] = 0.0f;
+    }
+
+    // Divergence of the MAC grid.
+    for (int j = 0; j < m_ny; ++j) {
+        for (int i = 0; i < m_nx; ++i) {
+            m_div[pIdx(i, j)] =
+                (m_u[uIdx(i + 1, j)] - m_u[uIdx(i, j)] +
+                 m_v[vIdx(i, j + 1)] - m_v[vIdx(i, j)]) / m_h;
+        }
+    }
+
+    // Solve  laplacian(p) = divergence  with Jacobi iterations.
+    // Neumann boundary conditions are implemented by clamping neighbours.
+    std::fill(m_p.begin(), m_p.end(), 0.0f);
+    std::vector<float> pNext(static_cast<std::size_t>(m_nx * m_ny), 0.0f);
+    const float h2 = m_h * m_h;
+
+    for (int k = 0; k < iterations; ++k) {
+        for (int j = 0; j < m_ny; ++j) {
+            for (int i = 0; i < m_nx; ++i) {
+                const float pl = m_p[pIdx(i > 0 ? i - 1 : i, j)];
+                const float pr = m_p[pIdx(i < m_nx - 1 ? i + 1 : i, j)];
+                const float pb = m_p[pIdx(i, j > 0 ? j - 1 : j)];
+                const float pt = m_p[pIdx(i, j < m_ny - 1 ? j + 1 : j)];
+                pNext[pIdx(i, j)] =
+                    (pl + pr + pb + pt - m_div[pIdx(i, j)] * h2) * 0.25f;
+            }
+        }
+        m_p.swap(pNext);
+    }
+
+    // Subtract the pressure gradient -> divergence-free velocity.
+    for (int j = 0; j < m_ny; ++j) {
+        for (int i = 1; i < m_nx; ++i) {
+            m_u[uIdx(i, j)] -= (m_p[pIdx(i, j)] - m_p[pIdx(i - 1, j)]) / m_h;
+        }
+    }
+    for (int j = 1; j < m_ny; ++j) {
+        for (int i = 0; i < m_nx; ++i) {
+            m_v[vIdx(i, j)] -= (m_p[pIdx(i, j)] - m_p[pIdx(i, j - 1)]) / m_h;
+        }
+    }
+}
+
+void FlipSolver::gridToParticles(float flipRatio) {
+    auto sampleU = [this](const std::vector<float>& f, float px, float py) -> float {
+        const int i0 = static_cast<int>(std::floor(px));
+        const int j0 = static_cast<int>(std::floor(py - 0.5f));
+        const float fx = px - static_cast<float>(i0);
+        const float fy = (py - 0.5f) - static_cast<float>(j0);
+        const int ii[4] = {i0, i0 + 1, i0, i0 + 1};
+        const int jj[4] = {j0, j0, j0 + 1, j0 + 1};
+        const float w[4] = {
+            (1.0f - fx) * (1.0f - fy), fx * (1.0f - fy),
+            (1.0f - fx) * fy,          fx * fy
+        };
+        float result = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            if (ii[k] >= 0 && ii[k] <= m_nx && jj[k] >= 0 && jj[k] < m_ny) {
+                result += f[uIdx(ii[k], jj[k])] * w[k];
+            }
+        }
+        return result;
+    };
+
+    auto sampleV = [this](const std::vector<float>& f, float px, float py) -> float {
+        const int i0 = static_cast<int>(std::floor(px - 0.5f));
+        const int j0 = static_cast<int>(std::floor(py));
+        const float fx = (px - 0.5f) - static_cast<float>(i0);
+        const float fy = py - static_cast<float>(j0);
+        const int ii[4] = {i0, i0 + 1, i0, i0 + 1};
+        const int jj[4] = {j0, j0, j0 + 1, j0 + 1};
+        const float w[4] = {
+            (1.0f - fx) * (1.0f - fy), fx * (1.0f - fy),
+            (1.0f - fx) * fy,          fx * fy
+        };
+        float result = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            if (ii[k] >= 0 && ii[k] < m_nx && jj[k] >= 0 && jj[k] <= m_ny) {
+                result += f[vIdx(ii[k], jj[k])] * w[k];
+            }
+        }
+        return result;
+    };
+
+    for (Particle& pt : m_particles) {
+        const float oldVx = pt.vx;
+        const float oldVy = pt.vy;
+
+        const float newUx = sampleU(m_u, pt.x, pt.y);
+        const float oldUx = sampleU(m_uPrev, pt.x, pt.y);
+        const float newVy = sampleV(m_v, pt.x, pt.y);
+        const float oldSampleVy = sampleV(m_vPrev, pt.x, pt.y);
+
+        const float picX = newUx;
+        const float picY = newVy;
+        const float flipX = oldVx + (newUx - oldUx);
+        const float flipY = oldVy + (newVy - oldSampleVy);
+
+        pt.vx = (1.0f - flipRatio) * picX + flipRatio * flipX;
+        pt.vy = (1.0f - flipRatio) * picY + flipRatio * flipY;
+    }
+}
+
+void FlipSolver::advect(float dt) {
+    const float radius = 0.5f;
+    for (Particle& pt : m_particles) {
+        pt.vx *= 0.999f;
+        pt.vy *= 0.999f;
+
+        pt.x += pt.vx * dt;
+        pt.y += pt.vy * dt;
+
+        if (pt.x < radius) {
+            pt.x = radius;
+            pt.vx = 0.0f;
+        } else if (pt.x > static_cast<float>(m_nx) - radius) {
+            pt.x = static_cast<float>(m_nx) - radius;
+            pt.vx = 0.0f;
+        }
+        if (pt.y < radius) {
+            pt.y = radius;
+            pt.vy = 0.0f;
+        } else if (pt.y > static_cast<float>(m_ny) - radius) {
+            pt.y = static_cast<float>(m_ny) - radius;
+            pt.vy = 0.0f;
+        }
+    }
+}
+
+void FlipSolver::step(float gx, float gy, float dt) {
+    clearGrid();
+    particlesToGrid();
+    applyForces(gx, gy, dt);
+    project(30);
+    gridToParticles(m_flipRatio);
+    advect(dt);
+}
+
+void FlipSolver::writeParticles(float* out) const {
+    for (std::size_t i = 0; i < m_particles.size(); ++i) {
+        const Particle& p = m_particles[i];
+        out[i * 3]     = p.x;
+        out[i * 3 + 1] = p.y;
+        out[i * 3 + 2] = std::sqrt(p.vx * p.vx + p.vy * p.vy);
+    }
+}

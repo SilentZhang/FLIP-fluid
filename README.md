@@ -1,0 +1,108 @@
+# Android FLIP 流体仿真开发环境
+
+所有 Android 开发工具、SDK、NDK、模拟器、Gradle 缓存、IDE 配置**全部位于 `D:\AppDEV`**，
+不使用 C 盘存放开发数据。
+
+## 目录结构
+
+```
+D:\AppDEV\
+├─ setup-env.bat          # 在任何新命令行窗口先运行它，设置全部环境变量
+├─ build-apk.bat          # 一键构建 debug APK
+├─ launch-studio.bat      # 用 D 盘配置启动 Android Studio
+├─ jdk\                   # Temurin JDK 17.0.21.1
+├─ sdk\                   # Android SDK (ANDROID_HOME)
+│  ├─ cmdline-tools\latest\
+│  ├─ platform-tools\
+│  ├─ platforms\android-35\
+│  ├─ build-tools\35.0.0\
+│  ├─ ndk\26.1.10909125\
+│  ├─ cmake\3.22.1\
+│  ├─ emulator\
+│  └─ system-images\android-35\google_apis\x86_64\
+├─ studio\                # Android Studio Rabbit 3 | 2026.2.3 Patch 1 (便携版)
+├─ studio-user\           # IDE 配置/缓存/插件/日志（idea.properties 已重定向）
+├─ gradle\                # GRADLE_USER_HOME（依赖与构建缓存）
+├─ gradle-dist\           # Gradle 8.7 发行版
+├─ avd\                   # ANDROID_AVD_HOME，模拟器镜像
+├─ .android\              # ANDROID_USER_HOME，adb 密钥等
+├─ temp\                  # TEMP/TMP，构建临时文件
+├─ downloads\             # 安装包原始文件（可删除以释放空间）
+└─ projects\FlipFluid\    # 本项目源码
+```
+
+## 已设置的环境变量（用户级，永久）
+
+| 变量 | 值 |
+| --- | --- |
+| `JAVA_HOME` | `D:\AppDEV\jdk` |
+| `ANDROID_HOME` / `ANDROID_SDK_ROOT` | `D:\AppDEV\sdk` |
+| `ANDROID_USER_HOME` | `D:\AppDEV\.android` |
+| `ANDROID_AVD_HOME` | `D:\AppDEV\avd` |
+| `GRADLE_USER_HOME` | `D:\AppDEV\gradle` |
+
+另外：
+- `D:\AppDEV\studio\bin\idea.properties` 中 `idea.config.path`、`idea.system.path`、
+  `idea.plugins.path`、`idea.log.path` 均指向 `D:\AppDEV\studio-user\`。
+- `D:\AppDEV\studio\bin\studio64.exe.vmoptions` 中 `-Djava.io.tmpdir=D:/AppDEV/temp`。
+- 项目的 `gradle.properties` 中 `-Djava.io.tmpdir=D:/AppDEV/temp`。
+
+## 打开与构建
+
+1. 打开一个新的命令行窗口，运行 `D:\AppDEV\setup-env.bat`。
+2. 直接双击 `D:\AppDEV\build-apk.bat` 构建 APK。
+   产物：`D:\AppDEV\projects\FlipFluid\app\build\outputs\apk\debug\app-debug.apk`
+3. 运行 `D:\AppDEV\launch-studio.bat` 启动 IDE，然后 Open 项目目录
+   `D:\AppDEV\projects\FlipFluid`。
+
+## 模拟器
+
+已创建 AVD `FlipFluid_API35`（Pixel 7 / Android 35 / x86_64 / Google APIs）。
+
+启动方式（先运行 `setup-env.bat`）：
+
+```bat
+cd /d D:\AppDEV
+emulator -avd FlipFluid_API35
+```
+
+安装 APK：
+
+```bat
+adb install D:\AppDEV\projects\FlipFluid\app\build\outputs\apk\debug\app-debug.apk
+```
+
+> 模拟器不支持真实陀螺仪。可在模拟器 Extended controls 的 Sensors 页签里
+> 修改加速度/陀螺仪数值，或直接用真机测试倾斜效果。
+
+## 项目原理
+
+- **FLIP（Fluid Implicit Particle）混合算法**：粒子携带速度并随流场平流；
+  速度通过 MAC 交错网格做 P2G（粒子→网格）→ 施加重力 → 压力投影使速度无散
+  （Jacobi 迭代 30 次）→ G2P（网格→粒子，95% FLIP + 5% PIC）→ 粒子平流与边界碰撞。
+  核心代码：`app/src/main/cpp/flip_solver.cpp`（C++ / NDK）。
+- **重力/陀螺仪**：`MainActivity` 用 `TYPE_ACCELEROMETER` 直接给出屏幕平面内的重力
+  方向（稳定、不漂移），`TYPE_GYROSCOPE` 的角速度叠加甩动惯性力：晃动/旋转手机时
+  液体会被甩向一侧。重力矢量经 JNI 传给 C++ 求解器。
+- **渲染**：OpenGL ES 2.0 把粒子画成带速度渐变的圆点，通过 VBO
+  (`glGenBuffers`/`glBufferData`) 上传顶点数据。
+
+## 已修复的问题（小米 14 / 澎湃 OS 4 / Android 17）
+
+1. **启动闪退（SIGSEGV）**：`glVertexAttribPointer` 使用了 VBO 偏移但从未创建/绑定 VBO，
+   Adreno 驱动从地址 0 读取导致崩溃。已改为创建真实 VBO 并每帧 `glBufferData` 上传。
+2. **16KB 内存页兼容**：澎湃 OS 4 可能使用 16KB 页，原先 4KB 对齐的 `.so` 无法加载。
+   CMakeLists 已加入 `-Wl,-z,max-page-size=16384`，`.so` 现为 0x4000 对齐（4KB 设备同样可用）。
+3. **液体方向错误**：原先靠陀螺仪积分得到的倾角会漂移（平放时漂到 -150°），把液体推到
+   顶部。已改用加速度计直接定重力方向，陀螺仪只负责甩动惯性。
+4. **着色器健壮性**：加入编译/链接状态检查；修正 `smoothstep` 参数顺序（edge0 < edge1）。
+
+## 可调参数
+
+- `FluidRenderer.java`：`GRID_X` / `GRID_Y`（网格分辨率）、`PARTICLES`（粒子数）、
+  `forceScale`（重力强度）。降低这些值可在低端设备或模拟器上提升帧率。
+- `flip_solver.cpp`：`m_flipRatio`（FLIP/PIC 混合比例）、`project(30)` 的迭代次数。
+
+## 空间说明
+
+`D:\AppDEV` 总占用约 13 GB（含原始安装包）。删除 `D:\AppDEV\downloads` 下的 zip 可释放约 2.6 GB。

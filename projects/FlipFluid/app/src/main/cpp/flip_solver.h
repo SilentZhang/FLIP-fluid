@@ -1,0 +1,63 @@
+#ifndef FLIPFLUID_FLIP_SOLVER_H
+#define FLIPFLUID_FLIP_SOLVER_H
+
+#include <vector>
+#include <cstddef>
+
+// A 2D FLIP (Fluid Implicit Particle) solver.
+// - MAC staggered grid holds velocity and pressure.
+// - Particles carry velocity; velocity is transferred grid<->particles
+//   with a PIC/FLIP blend each frame.
+struct Particle {
+    float x;
+    float y;
+    float vx;
+    float vy;
+};
+
+class FlipSolver {
+public:
+    FlipSolver(int nx, int ny, int particleCount);
+    ~FlipSolver();
+
+    // gx, gy: acceleration in grid-units per frame^2 (already scaled by caller)
+    // dt: frame scale (normally 1.0)
+    void step(float gx, float gy, float dt);
+
+    void reset();
+
+    int particleCount() const { return static_cast<int>(m_particles.size()); }
+
+    // Writes 3 floats per particle: x, y, speed.
+    void writeParticles(float* out) const;
+
+private:
+    int m_nx;
+    int m_ny;
+    float m_h;
+    float m_flipRatio;
+
+    std::vector<Particle> m_particles;
+
+    std::vector<float> m_u;       // (nx+1) * ny  : x velocity at vertical faces
+    std::vector<float> m_v;       // nx * (ny+1)  : y velocity at horizontal faces
+    std::vector<float> m_uPrev;   // grid velocity right after P2G (for FLIP delta)
+    std::vector<float> m_vPrev;
+    std::vector<float> m_uw;      // accumulated interpolation weights
+    std::vector<float> m_vw;
+    std::vector<float> m_p;       // pressure at cell centres : nx * ny
+    std::vector<float> m_div;     // divergence at cell centres : nx * ny
+
+    int uIdx(int i, int j) const { return j * (m_nx + 1) + i; }
+    int vIdx(int i, int j) const { return j * m_nx + i; }
+    int pIdx(int i, int j) const { return j * m_nx + i; }
+
+    void clearGrid();
+    void particlesToGrid();
+    void applyForces(float gx, float gy, float dt);
+    void project(int iterations);
+    void gridToParticles(float flipRatio);
+    void advect(float dt);
+};
+
+#endif // FLIPFLUID_FLIP_SOLVER_H
