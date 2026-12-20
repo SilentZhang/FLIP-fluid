@@ -7,12 +7,18 @@ plugins {
 // variables populated from GitHub Secrets (the .jks is decoded at build time).
 def keystoreProps = new Properties()
 def ciStoreFile = System.getenv('SIGNING_STORE_FILE')
+// The local keystore path is Windows-only. On a Linux CI runner (or any other
+// machine) calling file('D:/...') throws "Cannot convert URL ... to a file",
+// which aborts configuration before compileSdk is even read. Only touch that
+// path on Windows; CI either injects the keystore through the env vars above
+// or has no signing at all - both are valid, debug builds need neither.
+def isWindows = System.getProperty('os.name', '').toLowerCase(Locale.ROOT).contains('win')
 if (ciStoreFile) {
     keystoreProps.setProperty('storeFile', ciStoreFile)
     keystoreProps.setProperty('storePassword', System.getenv('SIGNING_STORE_PASSWORD') ?: '')
     keystoreProps.setProperty('keyAlias', System.getenv('SIGNING_KEY_ALIAS') ?: '')
     keystoreProps.setProperty('keyPassword', System.getenv('SIGNING_KEY_PASSWORD') ?: '')
-} else {
+} else if (isWindows) {
     def keystorePropsFile = file('D:/AppDEV/keys/signing.properties')
     if (keystorePropsFile.exists()) {
         keystorePropsFile.withInputStream { keystoreProps.load(it) }
