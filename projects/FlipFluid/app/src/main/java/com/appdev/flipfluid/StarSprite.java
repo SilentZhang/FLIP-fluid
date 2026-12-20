@@ -39,12 +39,13 @@ public class StarSprite {
     // derived naturally by the perspective MVP (near = larger).
     private static final float HALF_SIZE = 0.038f;
 
-    // Extrusion profile: a solid star with a gently rounded centre. The cap
-    // is kept fairly flat so the face artwork is not distorted, while the rim
-    // still has real thickness so the silhouette reads as a 3D solid edge-on.
-    private static final float CENTRE_DEPTH = 0.30f;
-    private static final float RIM_DEPTH = 0.22f;
-    private static final float INNER_R = 0.44f;
+    // Solid-star profile: a flat face (so the artwork/eyes are not distorted)
+    // that tapers to a sharp edge at the outline. Front and back meet at z=0
+    // on the outer silhouette, so every tip converges to a point instead of a
+    // column. Centre is thick; the outer ring is zero-thickness.
+    private static final float FACE_DEPTH = 0.30f;   // flat face plane offset
+    private static final float FACE_INNER_SCALE = 0.85f; // flat face radius
+    private static final float INNER_R = 0.44f;      // star valley radius ratio
 
     private static final float SWAY_DEG = 16.0f;    // self-sway about local Y
     private static final float SWAY_SPEED = 1.1f;
@@ -80,16 +81,16 @@ public class StarSprite {
             "  vec3 N = normalize(vNormal);\n" +
             "  vec3 L = normalize(vec3(0.35, 0.6, 0.85));\n" +
             "  float diff = max(dot(N, L), 0.0);\n" +
-            "  float amb = 0.58;\n" +
+            "  float amb = 0.72;\n" +
             "  if (vFace > 0.5) {\n" +
             "    vec4 c = texture2D(uTex, vUv);\n" +
             "    if (c.a < 0.02) discard;\n" +
-            "    gl_FragColor = vec4(c.rgb * (amb + 0.55 * diff), c.a);\n" +
+            "    gl_FragColor = vec4(c.rgb * (amb + 0.40 * diff), c.a);\n" +
             "  } else {\n" +
-            "    vec3 gold = vec3(1.0, 0.70, 0.14);\n" +
-            "    vec3 bright = vec3(1.0, 0.92, 0.48);\n" +
+            "    vec3 gold = vec3(1.0, 0.80, 0.22);\n" +
+            "    vec3 bright = vec3(1.0, 0.94, 0.55);\n" +
             "    float spec = pow(max(dot(N, normalize(L + vec3(0.0, 0.0, 1.0))), 0.0), 18.0);\n" +
-            "    gl_FragColor = vec4(gold * (amb + 0.5 * diff) + bright * spec * 0.55, 1.0);\n" +
+            "    gl_FragColor = vec4(gold * (amb + 0.35 * diff) + bright * spec * 0.55, 1.0);\n" +
             "  }\n" +
             "}\n";
 
@@ -245,9 +246,11 @@ public class StarSprite {
     }
 
     /**
-     * Builds the dome-like solid star: a 10-point silhouette whose centre
-     * bulges forward/back and whose rim is a thin band of side walls.
-     * Front/back faces are textured (faceFlag 1); rim sides are gold (0).
+     * Builds a solid star whose face is flat (artwork undistorted) and whose
+     * edges bevel to a sharp outline at z=0. Front and back share that outline,
+     * so each of the five tips converges to a single point -- no column-like
+     * side walls. Structure per side: a flat inner face (fan) plus a tapered
+     * bevel from the inner ring to the zero-thickness outer silhouette.
      */
     private static float[] buildStarSolid() {
         final int N = 10;
@@ -262,48 +265,54 @@ public class StarSprite {
 
         ArrayList<Float> v = new ArrayList<>();
 
-        // Front cap: centre at +CENTRE_DEPTH, rim at +RIM_DEPTH. UV maps the
-        // artwork so the top tip points up, matching the Canvas drawing.
+        // ---- FRONT (z = +FACE_DEPTH) ----
+        // Flat face fan: centre + inner ring. UVs sample the artwork so the
+        // eyes stay upright and undistorted on this flat plane.
         for (int i = 0; i < N; i++) {
             int j = (i + 1) % N;
-            float[] p0 = {0f, 0f, CENTRE_DEPTH};
-            float[] p1 = {ox[i], oy[i], RIM_DEPTH};
-            float[] p2 = {ox[j], oy[j], RIM_DEPTH};
+            float[] p0 = {0f, 0f, FACE_DEPTH};
+            float[] p1 = {ox[i] * FACE_INNER_SCALE, oy[i] * FACE_INNER_SCALE, FACE_DEPTH};
+            float[] p2 = {ox[j] * FACE_INNER_SCALE, oy[j] * FACE_INNER_SCALE, FACE_DEPTH};
             float[] u0 = {0.5f, 0.5f};
-            float[] u1 = {0.5f + ox[i] * UV_REACH, 0.5f - oy[i] * UV_REACH};
-            float[] u2 = {0.5f + ox[j] * UV_REACH, 0.5f - oy[j] * UV_REACH};
+            float[] u1 = {0.5f + ox[i] * UV_REACH * FACE_INNER_SCALE,
+                          0.5f - oy[i] * UV_REACH * FACE_INNER_SCALE};
+            float[] u2 = {0.5f + ox[j] * UV_REACH * FACE_INNER_SCALE,
+                          0.5f - oy[j] * UV_REACH * FACE_INNER_SCALE};
             pushTri(v, p0, p1, p2, u0, u1, u2, 1f, null);
         }
-
-        // Back cap: centre at -CENTRE_DEPTH, rim at -RIM_DEPTH. Mirror the U
-        // coordinate so the face still reads correctly when viewed from behind.
+        // Front bevel: inner ring -> outer silhouette at z=0. Solid gold,
+        // tapering so tips converge to a point.
         for (int i = 0; i < N; i++) {
             int j = (i + 1) % N;
-            float[] p0 = {0f, 0f, -CENTRE_DEPTH};
-            float[] p1 = {ox[j], oy[j], -RIM_DEPTH};
-            float[] p2 = {ox[i], oy[i], -RIM_DEPTH};
-            float[] u0 = {0.5f, 0.5f};
-            float[] u1 = {0.5f - ox[j] * UV_REACH, 0.5f - oy[j] * UV_REACH};
-            float[] u2 = {0.5f - ox[i] * UV_REACH, 0.5f - oy[i] * UV_REACH};
-            pushTri(v, p0, p1, p2, u0, u1, u2, 1f, null);
+            float[] p0 = {ox[i] * FACE_INNER_SCALE, oy[i] * FACE_INNER_SCALE, FACE_DEPTH};
+            float[] p1 = {ox[j] * FACE_INNER_SCALE, oy[j] * FACE_INNER_SCALE, FACE_DEPTH};
+            float[] p2 = {ox[j], oy[j], 0f};
+            float[] p3 = {ox[i], oy[i], 0f};
+            pushTri(v, p0, p1, p2, null, null, null, 0f, null);
+            pushTri(v, p0, p2, p3, null, null, null, 0f, null);
         }
 
-        // Rim band: connects the front and back edges. Outward radial normal
-        // gives the side walls a lit, solid-gold appearance with real thickness.
+        // ---- BACK (z = -FACE_DEPTH) ----
         for (int i = 0; i < N; i++) {
             int j = (i + 1) % N;
-            float mx = (ox[i] + ox[j]) * 0.5f;
-            float my = (oy[i] + oy[j]) * 0.5f;
-            float len = (float) Math.sqrt(mx * mx + my * my);
-            float[] rn = {mx / len, my / len, 0f};
-            float uv = 0.5f;
-            float[] a = {ox[i], oy[i], RIM_DEPTH};
-            float[] b = {ox[j], oy[j], RIM_DEPTH};
-            float[] c = {ox[j], oy[j], -RIM_DEPTH};
-            float[] d = {ox[i], oy[i], -RIM_DEPTH};
-            float[] ua = {uv, uv}, ub = {uv, uv}, uc = {uv, uv}, ud = {uv, uv};
-            pushTri(v, a, b, c, ua, ub, uc, 0f, rn);
-            pushTri(v, a, c, d, ua, uc, ud, 0f, rn);
+            float[] p0 = {0f, 0f, -FACE_DEPTH};
+            float[] p1 = {ox[j] * FACE_INNER_SCALE, oy[j] * FACE_INNER_SCALE, -FACE_DEPTH};
+            float[] p2 = {ox[i] * FACE_INNER_SCALE, oy[i] * FACE_INNER_SCALE, -FACE_DEPTH};
+            float[] u0 = {0.5f, 0.5f};
+            float[] u1 = {0.5f - ox[j] * UV_REACH * FACE_INNER_SCALE,
+                          0.5f - oy[j] * UV_REACH * FACE_INNER_SCALE};
+            float[] u2 = {0.5f - ox[i] * UV_REACH * FACE_INNER_SCALE,
+                          0.5f - oy[i] * UV_REACH * FACE_INNER_SCALE};
+            pushTri(v, p0, p1, p2, u0, u1, u2, 1f, null);
+        }
+        for (int i = 0; i < N; i++) {
+            int j = (i + 1) % N;
+            float[] p0 = {ox[j] * FACE_INNER_SCALE, oy[j] * FACE_INNER_SCALE, -FACE_DEPTH};
+            float[] p1 = {ox[i] * FACE_INNER_SCALE, oy[i] * FACE_INNER_SCALE, -FACE_DEPTH};
+            float[] p2 = {ox[i], oy[i], 0f};
+            float[] p3 = {ox[j], oy[j], 0f};
+            pushTri(v, p0, p1, p2, null, null, null, 0f, null);
+            pushTri(v, p0, p2, p3, null, null, null, 0f, null);
         }
 
         float[] out = new float[v.size()];
@@ -329,9 +338,10 @@ public class StarSprite {
             if (len < 1e-6f) { nx = 0f; ny = 0f; nz = 1f; }
             else { nx /= len; ny /= len; nz /= len; }
         }
-        pushVertex(v, p0, nx, ny, nz, u0, face);
-        pushVertex(v, p1, nx, ny, nz, u1, face);
-        pushVertex(v, p2, nx, ny, nz, u2, face);
+        float[] du = {0.5f, 0.5f};
+        pushVertex(v, p0, nx, ny, nz, u0 != null ? u0 : du, face);
+        pushVertex(v, p1, nx, ny, nz, u1 != null ? u1 : du, face);
+        pushVertex(v, p2, nx, ny, nz, u2 != null ? u2 : du, face);
     }
 
     private static void pushVertex(ArrayList<Float> v, float[] p,
