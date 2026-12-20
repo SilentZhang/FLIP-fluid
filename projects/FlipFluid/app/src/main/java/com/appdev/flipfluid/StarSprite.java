@@ -14,45 +14,38 @@ import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 
 /**
- * Self-contained 2D billboard sprite of the classic Mario invincibility star.
+ * Self-contained 3D-oriented sprite of the classic Mario invincibility star.
  *
  * The star artwork is drawn once into a Bitmap with Canvas (yellow five-point
  * star, two tall dark eyes with white glints, no mouth) and uploaded as an
- * OpenGL texture. Each frame the sprite is drawn as a camera-facing quad whose
- * centre is projected from a world-space point through the caller's MVP, so it
- * tracks the liquid surface inside the 3D cube. A gentle sway + breathing
- * scale animation lives entirely inside this class.
+ * OpenGL texture. Unlike a camera-facing billboard, the quad lives in the
+ * cube's local XY plane and is transformed by the caller's MVP, so it rotates
+ * together with the cube and shows real foreshortening and side angles. A
+ * gentle self-sway (in local space) keeps it lively even when the cube is still.
  *
- * The sprite owns all of its GL resources (program, VBO, texture) and is safe
- * to use from the GL thread only, like the rest of the renderer.
+ * The sprite owns all of its GL resources (program, VBO, texture) and is used
+ * from the GL thread only, like the rest of the renderer.
  */
 public class StarSprite {
 
-    // World-space half-height of the star at the cube's local space. The
-    // projected NDC size is derived from this so it scales with camera depth.
-    private static final float WORLD_HALF = 0.038f;
+    // Half-size of the star quad in cube-local units. Its on-screen size is
+    // then derived naturally by the perspective MVP (near = larger).
+    private static final float HALF_SIZE = 0.038f;
 
-    private static final float SWAY_DEG = 16.0f;    // max sway angle
-    private static final float SWAY_SPEED = 1.3f;   // rad/s of sway phase
-    private static final float PULSE_AMT = 0.07f;   // breathing scale amount
-    private static final float PULSE_SPEED = 2.4f;
+    private static final float SWAY_DEG = 16.0f;    // self-sway about local Y
+    private static final float SWAY_SPEED = 1.1f;
+    private static final float TILT_DEG = 7.0f;     // gentle tilt about local Z
+    private static final float PULSE_AMT = 0.06f;   // breathing scale amount
+    private static final float PULSE_SPEED = 2.2f;
 
+    // Textured quad in local XY-plane; z=0 is added in the shader. The model
+    // matrix (built per frame) places, scales and rotates it inside the cube.
     private static final String VERTEX_SHADER =
             "attribute vec2 aCorner;\n" +
-            "uniform vec2 uCenter;\n" +
-            "uniform float uHalf;\n" +
-            "uniform float uAspect;\n" +
-            "uniform float uAngle;\n" +
-            "uniform float uPulse;\n" +
+            "uniform mat4 uMVP;\n" +
             "varying vec2 vTex;\n" +
             "void main() {\n" +
-            "  vec2 p = aCorner * uHalf * uPulse;\n" +
-            // Make x/y units visually equal, then rotate in that square space.
-            "  p.x /= uAspect;\n" +
-            "  float c = cos(uAngle);\n" +
-            "  float s = sin(uAngle);\n" +
-            "  vec2 r = vec2(c * p.x - s * p.y, s * p.x + c * p.y);\n" +
-            "  gl_Position = vec4(uCenter + r, 0.0, 1.0);\n" +
+            "  gl_Position = uMVP * vec4(aCorner, 0.0, 1.0);\n" +
             "  vTex = vec2(aCorner.x * 0.5 + 0.5, 0.5 - aCorner.y * 0.5);\n" +
             "}\n";
 
@@ -66,7 +59,7 @@ public class StarSprite {
             "  gl_FragColor = c;\n" +
             "}\n";
 
-    // Fullscreen-quad corners in [-1,1], triangle strip order.
+    // Unit-quad corners in [-1,1], triangle strip order.
     private static final float[] QUAD = {
             -1f, -1f,
              1f, -1f,
@@ -78,7 +71,8 @@ public class StarSprite {
 
     private int program = 0;
     private int aCorner = -1;
-    private int uCenter = -1, uHalf = -1, uAspect = -1, uAngle = -1, uPulse = -1, uTex = -1;
+    private int uMVP = -1;
+    private int uTex = -1;
     private int vbo = 0;
     private int texture = 0;
 
@@ -95,11 +89,7 @@ public class StarSprite {
         if (program != 0) return;
         program = createProgram(VERTEX_SHADER, FRAGMENT_SHADER);
         aCorner = GLES20.glGetAttribLocation(program, "aCorner");
-        uCenter = GLES20.glGetUniformLocation(program, "uCenter");
-        uHalf = GLES20.glGetUniformLocation(program, "uHalf");
-        uAspect = GLES20.glGetUniformLocation(program, "uAspect");
-        uAngle = GLES20.glGetUniformLocation(program, "uAngle");
-        uPulse = GLES20.glGetUniformLocation(program, "uPulse");
+        uMVP = GLES20.glGetUniformLocation(program, "uMVP");
         uTex = GLES20.glGetUniformLocation(program, "uTex");
 
         int[] b = new int[1];
@@ -125,34 +115,51 @@ public class StarSprite {
     }
 
     /**
-     * Draw the billboard star. Called before the additive fluid particles so
-     * the liquid blends over it and it reads as submerged.
+     * Draw the star as a cube-local 3D-oriented quad. Because its model matrix
+     * is multiplied by the caller's cube MVP, the star turns with the cube and
+     * shows real foreshortening instead of always facing the screen.
      *
      * @param mvp    column-major model-view-projection of the cube space
      * @param worldY local-space Y of the star centre inside the cube
-     * @param aspect viewport width / height
-     * @param now    current time in nanoseconds (drives the animation)
+     * @param aspect viewport aspect (unused; kept for API compatibility)
+     * @param now    current time in nanoseconds (drives the self-sway)
      */
     public void draw(float[] mvp, float worldY, float aspect, long now) {
         if (program == 0) return;
         final float t = now / 1_000_000_000.0f;
 
-        // Project centre and a point one half-height above it into NDC.
-        float[] c = projectNdc(mvp, 0f, worldY, 0f);
-        float[] up = projectNdc(mvp, 0f, worldY + WORLD_HALF, 0f);
-        float half = Math.abs(up[1] - c[1]);
-        if (half < 0.012f) half = 0.012f;
-        if (half > 0.30f) half = 0.30f;
-
-        float angle = (float) Math.toRadians(SWAY_DEG * (float) Math.sin(t * SWAY_SPEED));
+        // Per-frame model matrix: translate to the surface, self-sway about
+        // local Y, gentle tilt about local Z, then scale to the quad half-size.
+        float sway = SWAY_DEG * (float) Math.sin(t * SWAY_SPEED);
+        float tilt = TILT_DEG * (float) Math.sin(t * 0.73f + 1.1);
         float pulse = 1.0f + PULSE_AMT * (float) Math.sin(t * PULSE_SPEED);
+        float s = HALF_SIZE * pulse;
+
+        float[] ry = new float[16];
+        float[] rz = new float[16];
+        float[] rot = new float[16];
+        setIdentity(ry);  setRotateY(ry, sway);
+        setIdentity(rz);  setRotateZ(rz, tilt);
+        multiply(rot, ry, rz);
+
+        float[] sc = new float[16];
+        setIdentity(sc);
+        sc[0] = s; sc[5] = s; sc[10] = s;
+
+        float[] trans = new float[16];
+        setIdentity(trans);
+        trans[13] = worldY;
+
+        float[] tmp = new float[16];
+        float[] model = new float[16];
+        multiply(tmp, rot, sc);
+        multiply(model, trans, tmp);
+
+        float[] starMVP = new float[16];
+        multiply(starMVP, mvp, model);
 
         GLES20.glUseProgram(program);
-        GLES20.glUniform2f(uCenter, c[0], c[1]);
-        GLES20.glUniform1f(uHalf, half);
-        GLES20.glUniform1f(uAspect, aspect);
-        GLES20.glUniform1f(uAngle, angle);
-        GLES20.glUniform1f(uPulse, pulse);
+        GLES20.glUniformMatrix4fv(uMVP, 1, false, starMVP, 0);
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
@@ -182,15 +189,6 @@ public class StarSprite {
             GLES20.glDeleteProgram(program);
             program = 0;
         }
-    }
-
-    /** Project a local point through a column-major MVP into NDC (x, y). */
-    private static float[] projectNdc(float[] m, float x, float y, float z) {
-        float cx = m[0] * x + m[4] * y + m[8] * z + m[12];
-        float cy = m[1] * x + m[5] * y + m[9] * z + m[13];
-        float cw = m[3] * x + m[7] * y + m[11] * z + m[15];
-        if (cw < 0.0001f) cw = 0.0001f;
-        return new float[]{cx / cw, cy / cw};
     }
 
     /** Draw the classic invincibility star artwork into a transparent bitmap. */
@@ -245,6 +243,48 @@ public class StarSprite {
         c.drawOval(cx + eyeDx - gx, eyeY + gyOff - gy, cx + eyeDx + gx, eyeY + gyOff + gy, p);
 
         return bmp;
+    }
+
+    private static void setIdentity(float[] m) {
+        m[0] = 1; m[1] = 0; m[2] = 0; m[3] = 0;
+        m[4] = 0; m[5] = 1; m[6] = 0; m[7] = 0;
+        m[8] = 0; m[9] = 0; m[10] = 1; m[11] = 0;
+        m[12] = 0; m[13] = 0; m[14] = 0; m[15] = 1;
+    }
+
+    private static void setRotateY(float[] m, float deg) {
+        double r = Math.toRadians(deg);
+        float c = (float) Math.cos(r);
+        float s = (float) Math.sin(r);
+        m[0] = c;  m[1] = 0; m[2] = -s; m[3] = 0;
+        m[4] = 0;  m[5] = 1; m[6] = 0;  m[7] = 0;
+        m[8] = s;  m[9] = 0; m[10] = c; m[11] = 0;
+        m[12] = 0; m[13] = 0; m[14] = 0; m[15] = 1;
+    }
+
+    private static void setRotateZ(float[] m, float deg) {
+        double r = Math.toRadians(deg);
+        float c = (float) Math.cos(r);
+        float s = (float) Math.sin(r);
+        m[0] = c;  m[1] = s;  m[2] = 0; m[3] = 0;
+        m[4] = -s; m[5] = c;  m[6] = 0; m[7] = 0;
+        m[8] = 0;  m[9] = 0;  m[10] = 1; m[11] = 0;
+        m[12] = 0; m[13] = 0; m[14] = 0; m[15] = 1;
+    }
+
+    /** out = a * b, column-major 4x4. */
+    private static void multiply(float[] out, float[] a, float[] b) {
+        float[] t = new float[16];
+        for (int col = 0; col < 4; col++) {
+            for (int row = 0; row < 4; row++) {
+                t[col * 4 + row] =
+                        a[row] * b[col * 4] +
+                        a[4 + row] * b[col * 4 + 1] +
+                        a[8 + row] * b[col * 4 + 2] +
+                        a[12 + row] * b[col * 4 + 3];
+            }
+        }
+        System.arraycopy(t, 0, out, 0, 16);
     }
 
     private static int createProgram(String vs, String fs) {
