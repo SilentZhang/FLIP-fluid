@@ -78,6 +78,17 @@ jobs:
         # The repo does not carry the executable bit on gradlew on all hosts.
         run: chmod +x projects/FlipFluid/gradlew
 
+      - name: Make gradle.properties portable for CI
+        # The repo pins java.io.tmpdir to D:/AppDEV/temp so local builds never
+        # spill onto C:. That Windows-only path does not exist on Linux runners
+        # and Gradle refuses to start ("java.io.tmpdir ... doesn't exist").
+        # Strip just that flag on CI. The tracked local file is left untouched,
+        # so local builds keep their D:-only layout.
+        shell: bash
+        run: |
+          sed -i 's# -Djava\.io\.tmpdir=D:/AppDEV/temp##' projects/FlipFluid/gradle.properties
+          grep '^org.gradle.jvmargs' projects/FlipFluid/gradle.properties
+
       - name: Cache Gradle
         uses: gradle/actions/setup-gradle@v4
 
