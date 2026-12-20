@@ -2,16 +2,29 @@ plugins {
     id 'com.android.application'
 }
 
-// Signing credentials live outside the repo (D:/AppDEV/keys), never in source.
+// Signing credentials never live in the repo. Local builds read the keypair
+// from D:/AppDEV/keys/signing.properties; CI builds read it from environment
+// variables populated from GitHub Secrets (the .jks is decoded at build time).
 def keystoreProps = new Properties()
-def keystorePropsFile = file('D:/AppDEV/keys/signing.properties')
-if (keystorePropsFile.exists()) {
-    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+def ciStoreFile = System.getenv('SIGNING_STORE_FILE')
+if (ciStoreFile) {
+    keystoreProps.setProperty('storeFile', ciStoreFile)
+    keystoreProps.setProperty('storePassword', System.getenv('SIGNING_STORE_PASSWORD') ?: '')
+    keystoreProps.setProperty('keyAlias', System.getenv('SIGNING_KEY_ALIAS') ?: '')
+    keystoreProps.setProperty('keyPassword', System.getenv('SIGNING_KEY_PASSWORD') ?: '')
+} else {
+    def keystorePropsFile = file('D:/AppDEV/keys/signing.properties')
+    if (keystorePropsFile.exists()) {
+        keystorePropsFile.withInputStream { keystoreProps.load(it) }
+    }
 }
 
 android {
     namespace 'com.appdev.flipfluid'
     compileSdk 36
+    // Pin the NDK so CI and local builds use the same toolchain (r26 provides
+    // the 16KB page-size linker flags used in CMakeLists.txt).
+    ndkVersion '26.1.10909125'
 
     defaultConfig {
         applicationId "com.appdev.flipfluid"
