@@ -38,9 +38,9 @@ void heartToNorm(float wx, float wy, int nx, int ny, float aspect, float& x, flo
 // above and below flares out into a funnel. FluidRenderer duplicates these
 // numbers when it draws the glass outline — keep the two in sync.
 constexpr float kNeckHalfWidth = 1.9f;
-constexpr float kNeckHalfHeight = 2.4f;
-constexpr float kGlassMarginY = 2.5f;
-constexpr float kGlassWidthRatio = 0.40f;
+constexpr float kNeckHalfHeight = 1.6f;
+constexpr float kGlassMarginY = 10.0f;
+constexpr float kGlassWidthRatio = 0.36f;
 
 } // namespace
 
@@ -80,10 +80,18 @@ float FlipSolver::hourglassHalfWidth(float y) const {
     if (t < 0.0f) t = 0.0f;
     if (t > 1.0f) t = 1.0f;
     const float maxHalfWidth = static_cast<float>(m_nx) * kGlassWidthRatio;
-    // A slightly concave flare gives the classic rounded bulb rather than a
-    // straight cone, while still feeding grains smoothly toward the neck.
-    return kNeckHalfWidth
-           + (maxHalfWidth - kNeckHalfWidth) * std::pow(t, 0.82f);
+    // Classic hourglass bulb: swells smoothly out of the neck, reaches its
+    // widest point about 70% up, then tapers slightly into the flat rim where
+    // the wooden frame clamps it. Much rounder than a straight cone.
+    float flare;
+    if (t < 0.7f) {
+        const float u = t / 0.7f;
+        flare = std::sin(u * 1.5707963f);          // 0 -> 1, round swell
+    } else {
+        const float u = (t - 0.7f) / 0.3f;
+        flare = 1.0f - 0.22f * u * u;              // 1 -> 0.78, rim tapers in
+    }
+    return kNeckHalfWidth + (maxHalfWidth - kNeckHalfWidth) * flare;
 }
 
 float FlipSolver::heartField(float wx, float wy) const {

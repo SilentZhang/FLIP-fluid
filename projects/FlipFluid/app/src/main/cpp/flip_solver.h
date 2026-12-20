@@ -39,7 +39,7 @@ public:
         // FluidRenderer.HEART_PARTICLES / SAND_PARTICLES.
         int wanted = total;
         if (shape == 1) wanted = 1800;
-        else if (shape == 2) wanted = 1400;
+        else if (shape == 2) wanted = 1200;
         m_activeCount = total < wanted ? total : wanted;
         reset();
     }

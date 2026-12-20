@@ -361,8 +361,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         String viewText = is3D ? "3D 立方体" : "2D 平面";
         String gesture = is3D ? "拖动旋转" : "晃动切模式";
         statusView.setText(getString(R.string.hint) + "\n"
-                + viewText + " · " + modeText + "   倾角: " + degrees + "°"
-                + "\n" + gesture);
+                + viewText + " · " + modeText + "   倾角: " + degrees
+                + "°  ·  " + gesture);
     }
 
     @Override

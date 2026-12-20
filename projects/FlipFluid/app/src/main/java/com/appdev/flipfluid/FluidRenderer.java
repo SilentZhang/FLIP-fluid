@@ -32,12 +32,12 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     // Hourglass uses a smaller subset: the upper bulb fills densely while a
     // thin stream drains through the neck, so the falling sand stays readable.
     // Keep in sync with FlipSolver::setShape (shape 2).
-    private static final int SAND_PARTICLES = 1400;
+    private static final int SAND_PARTICLES = 1200;
     // Hourglass geometry — must mirror flip_solver.cpp constants exactly.
     private static final float SAND_NECK_HALF_W = 1.9f;
-    private static final float SAND_NECK_HALF_H = 2.4f;
-    private static final float SAND_MARGIN_Y = 2.5f;
-    private static final float SAND_WIDTH_RATIO = 0.40f;
+    private static final float SAND_NECK_HALF_H = 1.6f;
+    private static final float SAND_MARGIN_Y = 10.0f;
+    private static final float SAND_WIDTH_RATIO = 0.36f;
     // Up to four simultaneous ripples in 2D.
     private static final int MAX_RIPPLES = 4;
     private static final long RIPPLE_LIFETIME_NS = 2_600_000_000L;
@@ -224,9 +224,11 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     // 12 cube edges, 24 vertices, 3 floats each.
     private static final float[] CUBE_LINES = buildCubeLines();
 
-    // Closed outline of the hourglass glass, in grid (x, y) coordinates.
+    // Glass ribbon and wooden frame, in grid (x, y) coordinates.
     private static final float[] HOURGLASS_OUTLINE = buildHourglassOutline();
     private static final int HOURGLASS_OUTLINE_COUNT = HOURGLASS_OUTLINE.length / 2;
+    private static final float[] HOURGLASS_FRAME = buildHourglassFrame();
+    private static final int HOURGLASS_FRAME_COUNT = HOURGLASS_FRAME.length / 2;
 
     // Overlapping full-screen triangle covering the whole viewport.
     private static final float[] RIPPLE_TRIANGLE = {
@@ -244,6 +246,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private final FloatBuffer cubeLineBuffer;
     private final FloatBuffer cubePlaneBuffer;
     private final FloatBuffer hourglassBuffer;
+    private final FloatBuffer frameBuffer;
 
     private int program2D = 0;
     private int program3D = 0;
@@ -272,6 +275,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private int vboRipple = 0;
     private int vboCubePlanes = 0;
     private int vboGlass = 0;
+    private int vboFrame = 0;
 
     private float surfaceY = 0.35f; // smoothed liquid surface in grid units
 
@@ -312,6 +316,12 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         hourglassBuffer = bg.asFloatBuffer();
         hourglassBuffer.put(HOURGLASS_OUTLINE);
         hourglassBuffer.position(0);
+
+        ByteBuffer bf = ByteBuffer.allocateDirect(HOURGLASS_FRAME.length * 4);
+        bf.order(ByteOrder.nativeOrder());
+        frameBuffer = bf.asFloatBuffer();
+        frameBuffer.put(HOURGLASS_FRAME);
+        frameBuffer.position(0);
 
         ByteBuffer bl = ByteBuffer.allocateDirect(CUBE_LINES.length * 4);
         bl.order(ByteOrder.nativeOrder());
@@ -402,14 +412,15 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         }
         starSprite.release();
         int[] buffers = new int[]{vbo2D, vbo3D, vboCubeLines, vboRipple,
-                vboCubePlanes, vboGlass};
-        GLES20.glDeleteBuffers(6, buffers, 0);
+                vboCubePlanes, vboGlass, vboFrame};
+        GLES20.glDeleteBuffers(7, buffers, 0);
         vbo2D = 0;
         vbo3D = 0;
         vboCubeLines = 0;
         vboRipple = 0;
         vboCubePlanes = 0;
         vboGlass = 0;
+        vboFrame = 0;
     }
 
     @Override
@@ -461,14 +472,15 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         GLES20.glEnable(GLES20.GL_BLEND);
 
-        int[] buffers = new int[6];
-        GLES20.glGenBuffers(6, buffers, 0);
+        int[] buffers = new int[7];
+        GLES20.glGenBuffers(7, buffers, 0);
         vbo2D = buffers[0];
         vbo3D = buffers[1];
         vboCubeLines = buffers[2];
         vboRipple = buffers[3];
         vboCubePlanes = buffers[4];
         vboGlass = buffers[5];
+        vboFrame = buffers[6];
 
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo2D);
         GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, particleData.length * 4, null,
@@ -492,6 +504,9 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboGlass);
         GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, HOURGLASS_OUTLINE.length * 4,
                 hourglassBuffer, GLES20.GL_STATIC_DRAW);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboFrame);
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, HOURGLASS_FRAME.length * 4,
+                frameBuffer, GLES20.GL_STATIC_DRAW);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
 
         if (handle == 0) {
@@ -588,16 +603,23 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         // The flat 2D view never shows the star, and ruby-heart mode stays clean.
     }
 
-    /** Draw the translucent hourglass wall behind the golden sand. */
+    /** Draw the wooden frame and the glass ribbon behind the golden sand. */
     private void drawGlassOutline() {
         GLES20.glUseProgram(glassProgram);
         GLES20.glUniform2f(uGlassDomain, GRID_X, GRID_Y);
-        GLES20.glUniform4f(uGlassColor, 1.0f, 0.78f, 0.26f, 0.55f);
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboGlass);
         GLES20.glEnableVertexAttribArray(aGlassPos);
+
+        GLES20.glUniform4f(uGlassColor, 0.46f, 0.27f, 0.11f, 0.92f);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboFrame);
         GLES20.glVertexAttribPointer(aGlassPos, 2, GLES20.GL_FLOAT, false, 8, 0);
-        GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, HOURGLASS_OUTLINE_COUNT);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, HOURGLASS_FRAME_COUNT);
+
+        GLES20.glUniform4f(uGlassColor, 1.0f, 0.86f, 0.42f, 0.80f);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboGlass);
+        GLES20.glVertexAttribPointer(aGlassPos, 2, GLES20.GL_FLOAT, false, 8, 0);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, HOURGLASS_OUTLINE_COUNT);
+
         GLES20.glDisableVertexAttribArray(aGlassPos);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
     }
@@ -829,29 +851,86 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         if (t < 0.0f) t = 0.0f;
         if (t > 1.0f) t = 1.0f;
         final float maxHalf = GRID_X * SAND_WIDTH_RATIO;
-        return SAND_NECK_HALF_W + (maxHalf - SAND_NECK_HALF_W) * (float) Math.pow(t, 0.82);
+        float flare;
+        if (t < 0.7f) {
+            flare = (float) Math.sin((t / 0.7f) * Math.PI * 0.5f);
+        } else {
+            float u = (t - 0.7f) / 0.3f;
+            flare = 1.0f - 0.22f * u * u;
+        }
+        return SAND_NECK_HALF_W + (maxHalf - SAND_NECK_HALF_W) * flare;
     }
 
-    /** Right wall top-to-bottom, then left wall bottom-to-top (GL_LINE_LOOP). */
+    /** Glass wall as a thin ribbon (inner/outer edge pairs) for visible thickness. */
     private static float[] buildHourglassOutline() {
         final float cx = GRID_X * 0.5f;
         final float topY = GRID_Y - SAND_MARGIN_Y;
         final float bottomY = SAND_MARGIN_Y;
-        java.util.ArrayList<Float> pts = new java.util.ArrayList<>();
-        for (float y = topY; y > bottomY; y -= 0.75f) {
-            pts.add(cx + sandHalfWidth(y));
-            pts.add(y);
+        java.util.ArrayList<Float> centre = new java.util.ArrayList<>();
+        for (float y = topY; y > bottomY; y -= 0.65f) {
+            centre.add(cx + sandHalfWidth(y));
+            centre.add(y);
         }
-        pts.add(cx + sandHalfWidth(bottomY));
-        pts.add(bottomY);
-        for (float y = bottomY; y < topY; y += 0.75f) {
-            pts.add(cx - sandHalfWidth(y));
-            pts.add(y);
+        centre.add(cx + sandHalfWidth(bottomY));
+        centre.add(bottomY);
+        for (float y = bottomY; y < topY; y += 0.65f) {
+            centre.add(cx - sandHalfWidth(y));
+            centre.add(y);
         }
-        pts.add(cx - sandHalfWidth(topY));
-        pts.add(topY);
-        float[] out = new float[pts.size()];
-        for (int i = 0; i < out.length; i++) out[i] = pts.get(i);
+        centre.add(cx - sandHalfWidth(topY));
+        centre.add(topY);
+
+        final int n = centre.size() / 2;
+        final float halfThickness = 0.28f;
+        float[] out = new float[(n + 1) * 4];
+        for (int i = 0; i < n; i++) {
+            final float px = centre.get(i * 2);
+            final float py = centre.get(i * 2 + 1);
+            final int prev = ((i - 1 + n) % n) * 2;
+            final int next = ((i + 1) % n) * 2;
+            float tx = centre.get(next) - centre.get(prev);
+            float ty = centre.get(next + 1) - centre.get(prev + 1);
+            final float tl = (float) Math.sqrt(tx * tx + ty * ty);
+            if (tl > 1e-5f) { tx /= tl; ty /= tl; }
+            else { tx = 0.0f; ty = 1.0f; }
+            // Clockwise path: (-ty, tx) points out of the glass.
+            final float nx = -ty, ny = tx;
+            final int o = i * 4;
+            out[o]     = px - nx * halfThickness;
+            out[o + 1] = py - ny * halfThickness;
+            out[o + 2] = px + nx * halfThickness;
+            out[o + 3] = py + ny * halfThickness;
+        }
+        System.arraycopy(out, 0, out, n * 4, 4); // close the strip
+        return out;
+    }
+
+    /** Wooden frame: top/bottom plates and two side posts, as TRIANGLES. */
+    private static float[] buildHourglassFrame() {
+        final float cx = GRID_X * 0.5f;
+        final float topY = GRID_Y - SAND_MARGIN_Y;
+        final float bottomY = SAND_MARGIN_Y;
+        final float maxHalf = GRID_X * SAND_WIDTH_RATIO;
+        final float rimHalf = SAND_NECK_HALF_W
+                + (maxHalf - SAND_NECK_HALF_W) * 0.78f;
+        final float frameHalf = rimHalf + 1.6f;
+        final float plateH = 2.2f;
+        final float postW = 0.8f;
+        final float[] rects = {
+                cx - frameHalf, topY, cx + frameHalf, topY + plateH,
+                cx - frameHalf, bottomY - plateH, cx + frameHalf, bottomY,
+                cx - frameHalf, bottomY, cx - frameHalf + postW, topY,
+                cx + frameHalf - postW, bottomY, cx + frameHalf, topY
+        };
+        java.util.ArrayList<Float> v = new java.util.ArrayList<>();
+        for (int i = 0; i < rects.length; i += 4) {
+            final float x0 = rects[i], y0 = rects[i + 1];
+            final float x1 = rects[i + 2], y1 = rects[i + 3];
+            v.add(x0); v.add(y0); v.add(x1); v.add(y0); v.add(x1); v.add(y1);
+            v.add(x0); v.add(y0); v.add(x1); v.add(y1); v.add(x0); v.add(y1);
+        }
+        float[] out = new float[v.size()];
+        for (int i = 0; i < out.length; i++) out[i] = v.get(i);
         return out;
     }
 
