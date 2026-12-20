@@ -28,10 +28,18 @@ public class MainActivity extends Activity implements SensorEventListener {
     private Sensor accelerometer;
     private TextView statusView;
 
+    private static final float SHAKE_THRESHOLD = 6.5f;   // m/s^2 of linear accel
+    private static final long SHAKE_COOLDOWN_MS = 1500;
+    private static final long SHAKE_STARTUP_GUARD_MS = 2500;
+
     private final float[] gravityReading = new float[3];
     private volatile float roll = 0.0f;
     private long lastGyroTimeNanos = 0;
     private long lastStatusUpdate = 0;
+    private long lastShakeTimeMs = 0;
+    private long appStartTimeMs = System.currentTimeMillis();
+    private boolean gravityInitialized = false;
+    private int currentMode = 0; // 0 = blue rectangle, 1 = ruby heart
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -124,9 +132,37 @@ public class MainActivity extends Activity implements SensorEventListener {
         if (event.sensor.getType() == Sensor.TYPE_ACCELEROMETER) {
             // Low-pass filter: keep the gravity component, remove linear motion.
             final float alpha = 0.12f;
+            if (!gravityInitialized) {
+                // First sample: seed the low-pass filter so the initial jump
+                // from 0 to ~9.8 m/s^2 is not mistaken for a shake.
+                gravityReading[0] = event.values[0];
+                gravityReading[1] = event.values[1];
+                gravityReading[2] = event.values[2];
+                gravityInitialized = true;
+                return;
+            }
             gravityReading[0] = alpha * event.values[0] + (1 - alpha) * gravityReading[0];
             gravityReading[1] = alpha * event.values[1] + (1 - alpha) * gravityReading[1];
             gravityReading[2] = alpha * event.values[2] + (1 - alpha) * gravityReading[2];
+
+            // Ignore shakes during startup while the filter settles.
+            if (System.currentTimeMillis() - appStartTimeMs < SHAKE_STARTUP_GUARD_MS) {
+                return;
+            }
+
+            // Detect a vigorous shake: linear acceleration (raw minus the
+            // slowly-filtered gravity) above a threshold toggles the mode.
+            // Cooldown prevents a single shake from flipping many times.
+            final float lx = event.values[0] - gravityReading[0];
+            final float ly = event.values[1] - gravityReading[1];
+            final float lz = event.values[2] - gravityReading[2];
+            final float motion = (float) Math.sqrt(lx * lx + ly * ly + lz * lz);
+            final long nowMs = System.currentTimeMillis();
+            if (motion > SHAKE_THRESHOLD && nowMs - lastShakeTimeMs > SHAKE_COOLDOWN_MS) {
+                lastShakeTimeMs = nowMs;
+                currentMode = (currentMode == 0) ? 1 : 0;
+                renderer.setShape(currentMode);
+            }
         } else if (event.sensor.getType() == Sensor.TYPE_GYROSCOPE) {
             // The accelerometer's specific force points opposite to gravity.
             // Project gravity onto the screen plane (X/Y). Screen Y and the
@@ -166,9 +202,9 @@ public class MainActivity extends Activity implements SensorEventListener {
             if (now - lastStatusUpdate > 200) {
                 lastStatusUpdate = now;
                 int degrees = Math.round((float) Math.toDegrees(roll));
-                statusView.setText(getString(R.string.hint) + "\n倾角: " + degrees + "°"
-                        + "   重力: (" + String.format("%.2f", gx) + ", "
-                        + String.format("%.2f", gy) + ")");
+                String modeText = (currentMode == 1) ? "模式: 红宝石心形" : "模式: 蓝色水流";
+                statusView.setText(getString(R.string.hint) + "\n" + modeText
+                        + "   倾角: " + degrees + "°");
             }
         }
     }

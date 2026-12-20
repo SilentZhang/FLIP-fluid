@@ -10,6 +10,19 @@ float rand01() {
     return static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX);
 }
 
+// Heart curve is defined in a normalised space where the implicit equation
+// (x^2 + y^2 - 1)^3 - x^2 y^3 <= 0 holds inside. We map grid coords into that
+// space: centre at (nx/2, ny/2), scaled so the heart fills most of the screen.
+// The classic heart has y in [-1.3, 1.0] and x in [-1.15, 1.15].
+void heartToNorm(float wx, float wy, int nx, int ny, float& x, float& y) {
+    const float cx = static_cast<float>(nx) * 0.5f;
+    const float cy = static_cast<float>(ny) * 0.5f + 1.0f; // slight upward bias
+    const float scaleX = static_cast<float>(nx) * 0.40f;   // ~1.15 half-width
+    const float scaleY = static_cast<float>(ny) * 0.32f;   // ~1.15 half-height
+    x = (wx - cx) / scaleX;
+    y = (wy - cy) / scaleY; // grid Y grows up; classic heart lobes at +y
+}
+
 } // namespace
 
 FlipSolver::FlipSolver(int nx, int ny, int particleCount)
@@ -17,6 +30,7 @@ FlipSolver::FlipSolver(int nx, int ny, int particleCount)
       m_ny(ny),
       m_h(1.0f),
       m_flipRatio(0.82f),
+      m_shape(0),
       m_particles(static_cast<std::size_t>(particleCount)),
       m_u(static_cast<std::size_t>((nx + 1) * ny), 0.0f),
       m_v(static_cast<std::size_t>(nx * (ny + 1)), 0.0f),
@@ -33,32 +47,131 @@ FlipSolver::FlipSolver(int nx, int ny, int particleCount)
 
 FlipSolver::~FlipSolver() = default;
 
-void FlipSolver::reset() {
-    // Dam-break style initial block in the lower-left area.
-    const float spacing = 0.72f;
-    const float left = 2.0f;
-    const float right = m_nx * 0.80f;
-    const float bottom = 2.0f;
-    const float top = m_ny * 0.55f;
+float FlipSolver::heartField(float wx, float wy) const {
+    float x, y;
+    heartToNorm(wx, wy, m_nx, m_ny, x, y);
+    const float r2 = x * x + y * y - 1.0f;
+    return r2 * r2 * r2 - x * x * y * y * y;
+}
 
-    std::size_t index = 0;
-    for (float y = bottom; y < top; y += spacing) {
-        for (float x = left; x < right; x += spacing) {
-            if (index >= m_particles.size()) break;
+void FlipSolver::heartGradient(float wx, float wy, float& gx, float& gy) const {
+    // Analytic gradient of f = (x^2+y^2-1)^3 - x^2 y^3 in normalised space,
+    // then chain-rule by 1/scale into world (grid) space.
+    float x, y;
+    heartToNorm(wx, wy, m_nx, m_ny, x, y);
+    const float r2 = x * x + y * y - 1.0f;
+    const float dfx = 6.0f * x * r2 * r2 - 2.0f * x * y * y * y;
+    const float dfy = 6.0f * y * r2 * r2 - 3.0f * x * x * y * y;
+    const float scaleX = static_cast<float>(m_nx) * 0.40f;
+    const float scaleY = static_cast<float>(m_ny) * 0.32f;
+    gx = dfx / scaleX;
+    gy = dfy / scaleY;
+}
+
+bool FlipSolver::insideDomain(float wx, float wy) const {
+    if (m_shape == 1) {
+        return heartField(wx, wy) <= 0.0f;
+    }
+    return wx >= 0.5f && wx <= static_cast<float>(m_nx) - 0.5f &&
+           wy >= 0.5f && wy <= static_cast<float>(m_ny) - 0.5f;
+}
+
+void FlipSolver::constrainToDomain(Particle& pt) const {
+    if (m_shape == 0) {
+        const float radius = 0.5f;
+        if (pt.x < radius) { pt.x = radius; pt.vx = 0.0f; }
+        else if (pt.x > static_cast<float>(m_nx) - radius) {
+            pt.x = static_cast<float>(m_nx) - radius; pt.vx = 0.0f;
+        }
+        if (pt.y < radius) { pt.y = radius; pt.vy = 0.0f; }
+        else if (pt.y > static_cast<float>(m_ny) - radius) {
+            pt.y = static_cast<float>(m_ny) - radius; pt.vy = 0.0f;
+        }
+        return;
+    }
+
+    // Heart: walk the particle back toward the f=0 isocontour using a bounded
+    // gradient-descent step. Newton steps (f/|grad|^2) explode near the cusp
+    // where the gradient vanishes, so we use a fixed small step instead.
+    for (int iter = 0; iter < 30; ++iter) {
+        const float f = heartField(pt.x, pt.y);
+        if (f <= 0.0f) break;
+        float gx, gy;
+        heartGradient(pt.x, pt.y, gx, gy);
+        const float glen = std::sqrt(gx * gx + gy * gy);
+        if (glen < 1e-6f) break;
+        // Descend along -grad by a small fixed world-space distance.
+        pt.x -= (gx / glen) * 0.5f;
+        pt.y -= (gy / glen) * 0.5f;
+    }
+    // Remove the outward velocity component so particles slide along the wall.
+    float gx, gy;
+    heartGradient(pt.x, pt.y, gx, gy);
+    const float glen = std::sqrt(gx * gx + gy * gy);
+    if (glen > 1e-6f) {
+        gx /= glen;
+        gy /= glen;
+        const float vn = pt.vx * gx + pt.vy * gy;
+        if (vn > 0.0f) {
+            pt.vx -= gx * vn;
+            pt.vy -= gy * vn;
+        }
+    }
+}
+
+void FlipSolver::reset() {
+    if (m_shape == 1) {
+        // Rejection sampling: scatter particles across the WHOLE heart so the
+        // ruby gems fill the heart shape. Gravity is heavily reduced in this
+        // mode so they shimmer and swirl instead of collapsing to the cusp.
+        const float cx = static_cast<float>(m_nx) * 0.5f;
+        const float cy = static_cast<float>(m_ny) * 0.5f + 1.0f;
+        const float spanX = static_cast<float>(m_nx) * 0.40f * 1.15f;
+        const float spanY = static_cast<float>(m_ny) * 0.32f * 1.15f;
+        std::size_t index = 0;
+        int guard = 0;
+        while (index < m_particles.size() && guard < 400000) {
+            ++guard;
+            const float x = cx + (rand01() * 2.0f - 1.0f) * spanX;
+            const float y = cy + (rand01() * 2.0f - 1.0f) * spanY;
+            if (!insideDomain(x, y)) continue;
             Particle& p = m_particles[index++];
-            p.x = x + rand01() * 0.16f;
-            p.y = y + rand01() * 0.16f;
+            p.x = x; p.y = y;
+            p.vx = 0.0f; p.vy = 0.0f;
+        }
+        // Fallback for any not placed (should be rare): centre of the heart.
+        while (index < m_particles.size()) {
+            Particle& p = m_particles[index++];
+            p.x = cx + (rand01() * 2.0f - 1.0f) * 2.0f;
+            p.y = cy + (rand01() * 2.0f - 1.0f) * 2.0f;
+            p.vx = 0.0f; p.vy = 0.0f;
+        }
+    } else {
+        // Dam-break style initial block in the lower-left area.
+        const float spacing = 0.72f;
+        const float left = 2.0f;
+        const float right = m_nx * 0.80f;
+        const float bottom = 2.0f;
+        const float top = m_ny * 0.55f;
+
+        std::size_t index = 0;
+        for (float y = bottom; y < top; y += spacing) {
+            for (float x = left; x < right; x += spacing) {
+                if (index >= m_particles.size()) break;
+                Particle& p = m_particles[index++];
+                p.x = x + rand01() * 0.16f;
+                p.y = y + rand01() * 0.16f;
+                p.vx = 0.0f;
+                p.vy = 0.0f;
+            }
+        }
+        while (index < m_particles.size()) {
+            Particle& p = m_particles[index++];
+            p.x = left + rand01() * (right - left);
+            p.y = bottom + rand01() * (top - bottom);
             p.vx = 0.0f;
             p.vy = 0.0f;
         }
-    }
-    // Place any remaining particles randomly inside the same block.
-    while (index < m_particles.size()) {
-        Particle& p = m_particles[index++];
-        p.x = left + rand01() * (right - left);
-        p.y = bottom + rand01() * (top - bottom);
-        p.vx = 0.0f;
-        p.vy = 0.0f;
     }
     clearGrid();
     std::fill(m_p.begin(), m_p.end(), 0.0f);
@@ -374,15 +487,17 @@ void FlipSolver::relaxParticles() {
         const float dirY = static_cast<float>(bestJ - j);
         const float len = std::sqrt(dirX * dirX + dirY * dirY);
         const float shift = std::min(maxShift, 0.12f * static_cast<float>(excess));
-        pt.x += (dirX / len) * shift;
-        pt.y += (dirY / len) * shift;
-        pt.x = std::max(0.5f, std::min(static_cast<float>(m_nx) - 0.5f, pt.x));
-        pt.y = std::max(0.5f, std::min(static_cast<float>(m_ny) - 0.5f, pt.y));
+        const float newX = pt.x + (dirX / len) * shift;
+        const float newY = pt.y + (dirY / len) * shift;
+        // Only accept the relaxation move if it stays inside the container.
+        if (insideDomain(newX, newY)) {
+            pt.x = newX;
+            pt.y = newY;
+        }
     }
 }
 
 void FlipSolver::advect(float dt) {
-    const float radius = 0.5f;
     const float maxSpeed = 6.0f;
     for (Particle& pt : m_particles) {
         pt.vx *= 0.99f;
@@ -398,20 +513,7 @@ void FlipSolver::advect(float dt) {
         pt.x += pt.vx * dt;
         pt.y += pt.vy * dt;
 
-        if (pt.x < radius) {
-            pt.x = radius;
-            pt.vx = 0.0f;
-        } else if (pt.x > static_cast<float>(m_nx) - radius) {
-            pt.x = static_cast<float>(m_nx) - radius;
-            pt.vx = 0.0f;
-        }
-        if (pt.y < radius) {
-            pt.y = radius;
-            pt.vy = 0.0f;
-        } else if (pt.y > static_cast<float>(m_ny) - radius) {
-            pt.y = static_cast<float>(m_ny) - radius;
-            pt.vy = 0.0f;
-        }
+        constrainToDomain(pt);
     }
 }
 

@@ -41,6 +41,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private static final String FRAGMENT_SHADER =
             "precision mediump float;\n" +
             "uniform float uTime;\n" +
+            "uniform float uMode;\n" +
             "varying float vSpeed;\n" +
             "varying float vPhase;\n" +
             "varying float vTwinkle;\n" +
@@ -56,16 +57,22 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "  float beamX = (1.0 - smoothstep(0.0, 0.05, sy)) * (1.0 - smoothstep(0.10, 0.5, sx));\n" +
             "  float beamY = (1.0 - smoothstep(0.0, 0.05, sx)) * (1.0 - smoothstep(0.10, 0.5, sy));\n" +
             "  float spark = max(beamX, beamY);\n" +
-            // Saturated blue gem base; cyan/violet only as a subtle shimmer.
-            "  vec3 blue = vec3(0.05, 0.32, 1.00);\n" +
-            "  vec3 cyan = vec3(0.10, 0.62, 1.00);\n" +
-            "  vec3 violet = vec3(0.45, 0.20, 1.00);\n" +
+            // Two gem palettes: blue (normal) and ruby (heart mode).
             "  float hue = 0.5 + 0.5 * sin(vPhase + uTime * 0.8);\n" +
-            "  vec3 gem = mix(blue, cyan, hue * 0.55);\n" +
-            "  gem = mix(gem, violet, pow(hue, 6.0) * 0.22);\n" +
-            "  gem = mix(gem, vec3(0.75, 0.92, 1.00), clamp(vSpeed * 0.15, 0.0, 0.5));\n" +
+            // Blue palette.
+            "  vec3 bGem = mix(vec3(0.05, 0.32, 1.00), vec3(0.10, 0.62, 1.00), hue * 0.55);\n" +
+            "  bGem = mix(bGem, vec3(0.45, 0.20, 1.00), pow(hue, 6.0) * 0.22);\n" +
+            "  bGem = mix(bGem, vec3(0.75, 0.92, 1.00), clamp(vSpeed * 0.15, 0.0, 0.5));\n" +
+            "  vec3 bSpec = vec3(0.80, 0.90, 1.00);\n" +
+            // Ruby palette: deep crimson body, bright red/pink highlights.
+            "  vec3 rGem = mix(vec3(0.62, 0.02, 0.10), vec3(0.95, 0.10, 0.22), hue * 0.6);\n" +
+            "  rGem = mix(rGem, vec3(1.00, 0.35, 0.28), pow(hue, 6.0) * 0.3);\n" +
+            "  rGem = mix(rGem, vec3(1.00, 0.72, 0.70), clamp(vSpeed * 0.15, 0.0, 0.5));\n" +
+            "  vec3 rSpec = vec3(1.00, 0.80, 0.82);\n" +
+            "  vec3 gem = mix(bGem, rGem, uMode);\n" +
+            "  vec3 specColor = mix(bSpec, rSpec, uMode);\n" +
             "  float energy = (0.30 + body * 0.55 + spark * 0.85) * vTwinkle;\n" +
-            "  vec3 color = gem * energy + vec3(0.80, 0.90, 1.0) * spec * vTwinkle * 0.55;\n" +
+            "  vec3 color = gem * energy + specColor * spec * vTwinkle * 0.55;\n" +
             "  float alpha = clamp(body * 0.85 + spark * 0.9 + spec, 0.0, 1.0);\n" +
             "  gl_FragColor = vec4(color, alpha);\n" +
             "}\n";
@@ -79,11 +86,13 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private int uDomain = -1;
     private int uPointSize = -1;
     private int uTime = -1;
+    private int uMode = -1;
     private int vbo = 0;
 
     private long handle = 0;
     private volatile float gravityX = 0.0f;
     private volatile float gravityY = -1.0f;
+    private volatile int mode = 0; // 0 = blue rectangle, 1 = ruby heart
     private float pointSize = 4.0f;
     private long lastFrameNanos = 0;
 
@@ -101,6 +110,15 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     public void reset() {
         if (handle != 0) {
             FluidNative.nativeReset(handle);
+        }
+    }
+
+    /** Switch container shape: 0 = rectangle (blue), 1 = heart (ruby). */
+    public void setShape(int shape) {
+        if (shape != 0 && shape != 1) return;
+        mode = shape;
+        if (handle != 0) {
+            FluidNative.nativeSetShape(handle, shape);
         }
     }
 
@@ -124,6 +142,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         uDomain = GLES20.glGetUniformLocation(program, "uDomain");
         uPointSize = GLES20.glGetUniformLocation(program, "uPointSize");
         uTime = GLES20.glGetUniformLocation(program, "uTime");
+        uMode = GLES20.glGetUniformLocation(program, "uMode");
 
         GLES20.glClearColor(0.03f, 0.04f, 0.09f, 1.0f);
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
@@ -146,6 +165,10 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
 
         if (handle == 0) {
             handle = FluidNative.nativeCreate(GRID_X, GRID_Y, PARTICLES);
+            // Apply a mode requested before the surface was ready.
+            if (mode != 0) {
+                FluidNative.nativeSetShape(handle, mode);
+            }
         }
         lastFrameNanos = 0;
     }
@@ -170,7 +193,9 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
 
         if (handle != 0) {
             // Gravity in the solver is expressed in grid cells per frame^2.
-            final float forceScale = 0.18f;
+            // In heart mode we heavily reduce gravity so the ruby particles
+            // stay spread across the heart instead of collapsing to the cusp.
+            final float forceScale = (mode == 1) ? 0.012f : 0.18f;
             FluidNative.nativeStep(
                     handle,
                     gravityX * forceScale,
@@ -184,6 +209,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glUniform2f(uDomain, GRID_X, GRID_Y);
         GLES20.glUniform1f(uPointSize, pointSize);
         GLES20.glUniform1f(uTime, now / 1_000_000_000.0f);
+        GLES20.glUniform1f(uMode, mode);
 
         // Upload this frame's particle data into the VBO (3 floats per
         // particle: x, y, speed), then point attributes at VBO byte offsets.

@@ -26,6 +26,10 @@ public:
 
     void reset();
 
+    // 0 = rectangular container, 1 = heart-shaped container.
+    void setShape(int shape) { m_shape = shape; reset(); }
+    int shape() const { return m_shape; }
+
     int particleCount() const { return static_cast<int>(m_particles.size()); }
 
     // Writes 3 floats per particle: x, y, speed.
@@ -36,6 +40,7 @@ private:
     int m_ny;
     float m_h;
     float m_flipRatio;
+    int m_shape;              // 0 = rectangle, 1 = heart
 
     std::vector<Particle> m_particles;
 
@@ -62,6 +67,16 @@ private:
     void gridToParticles(float flipRatio);
     void advect(float dt);
     void relaxParticles();
+
+    // Signed value of the heart implicit curve at a world-space point.
+    // Negative inside, positive outside. Units are grid cells.
+    float heartField(float x, float y) const;
+    // World-space gradient of the heart field (outward direction).
+    void heartGradient(float x, float y, float& gx, float& gy) const;
+    // True if a point lies inside the active container.
+    bool insideDomain(float x, float y) const;
+    // Push a particle back inside the active container and reflect velocity.
+    void constrainToDomain(Particle& pt) const;
 };
 
 #endif // FLIPFLUID_FLIP_SOLVER_H
