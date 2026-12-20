@@ -158,6 +158,38 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "  gl_FragColor = vec4(0.30, 0.62, 1.0, 0.55);\n" +
             "}\n";
 
+    // Translucent coordinate reference planes. A flat tint per plane, with
+    // the colour supplied as a uniform, so one program draws all three.
+    private static final String PLANE_VERTEX_SHADER =
+            "attribute vec3 aPos;\n" +
+            "uniform mat4 uMVP;\n" +
+            "void main() {\n" +
+            "  gl_Position = uMVP * vec4(aPos, 1.0);\n" +
+            "}\n";
+
+    private static final String PLANE_FRAGMENT_SHADER =
+            "precision mediump float;\n" +
+            "uniform vec4 uColor;\n" +
+            "void main() {\n" +
+            "  gl_FragColor = uColor;\n" +
+            "}\n";
+
+    // Three reference planes on the back-bottom-left faces of the cube. Each
+    // plane is perpendicular to one axis and tinted with that axis' colour,
+    // so dragging the cube still lets you read the XYZ orientation at a glance.
+    // Plane 0: YZ face at x=-0.5 -> X axis (red)
+    // Plane 1: XZ face at y=-0.5 -> Y axis (green)
+    // Plane 2: XY face at z=-0.5 -> Z axis (blue)
+    private static final float[][] PLANE_COLORS = {
+            {1.00f, 0.30f, 0.35f, 0.22f}, // X axis (YZ plane): red
+            {0.25f, 0.95f, 0.50f, 0.22f}, // Y axis (XZ plane): green
+            {1.00f, 0.72f, 0.18f, 0.22f}  // Z axis (XY plane): amber (not blue,
+                                          //  which would blend into the fluid)
+    };
+
+    // 3 planes * 2 triangles * 3 vertices * 3 floats.
+    private static final float[] CUBE_PLANES = buildCubePlanes();
+
     // 12 cube edges, 24 vertices, 3 floats each.
     private static final float[] CUBE_LINES = buildCubeLines();
 
@@ -175,11 +207,13 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private final FloatBuffer vertexBuffer;
     private final FloatBuffer cubeVertexBuffer;
     private final FloatBuffer cubeLineBuffer;
+    private final FloatBuffer cubePlaneBuffer;
 
     private int program2D = 0;
     private int program3D = 0;
     private int cubeProgram = 0;
     private int rippleProgram = 0;
+    private int planeProgram = 0;
 
     // Self-contained billboard sprite for the classic invincibility star.
     private final StarSprite starSprite = new StarSprite();
@@ -191,12 +225,14 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private int uPointSize3D = -1, uTime3D = -1, uMode3D = -1, uAlpha3D = -1;
 
     private int aCubePos = -1, uCubeMVP = -1;
+    private int aPlanePos = -1, uPlaneMVP = -1, uPlaneColor = -1;
     private int aRippleCorner = -1, uRipples = -1, uRippleAspect = -1;
 
     private int vbo2D = 0;
     private int vbo3D = 0;
     private int vboCubeLines = 0;
     private int vboRipple = 0;
+    private int vboCubePlanes = 0;
 
     private float surfaceY = 0.35f; // smoothed liquid surface in grid units
 
@@ -237,6 +273,12 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         cubeLineBuffer = bl.asFloatBuffer();
         cubeLineBuffer.put(CUBE_LINES);
         cubeLineBuffer.position(0);
+
+        ByteBuffer bp = ByteBuffer.allocateDirect(CUBE_PLANES.length * 4);
+        bp.order(ByteOrder.nativeOrder());
+        cubePlaneBuffer = bp.asFloatBuffer();
+        cubePlaneBuffer.put(CUBE_PLANES);
+        cubePlaneBuffer.position(0);
     }
 
     public void setGravity(float gx, float gy) {
@@ -314,11 +356,13 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             handle3D = 0;
         }
         starSprite.release();
-        int[] buffers = new int[]{vbo2D, vbo3D, vboCubeLines};
-        GLES20.glDeleteBuffers(3, buffers, 0);
+        int[] buffers = new int[]{vbo2D, vbo3D, vboCubeLines, vboRipple, vboCubePlanes};
+        GLES20.glDeleteBuffers(5, buffers, 0);
         vbo2D = 0;
         vbo3D = 0;
         vboCubeLines = 0;
+        vboRipple = 0;
+        vboCubePlanes = 0;
     }
 
     @Override
@@ -326,6 +370,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         program2D = createProgram(VERTEX_SHADER_2D, FRAGMENT_SHADER);
         program3D = createProgram(VERTEX_SHADER_3D, FRAGMENT_SHADER);
         cubeProgram = createProgram(CUBE_VERTEX_SHADER, CUBE_FRAGMENT_SHADER);
+        planeProgram = createProgram(PLANE_VERTEX_SHADER, PLANE_FRAGMENT_SHADER);
         rippleProgram = createProgram(RIPPLE_VERTEX_SHADER, RIPPLE_FRAGMENT_SHADER);
         // A recreated EGL context invalidates the star's old program/VBO/texture
         // handles. Drop them so the sprite rebuilds against the current context
@@ -352,6 +397,10 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         aCubePos = GLES20.glGetAttribLocation(cubeProgram, "aPos");
         uCubeMVP = GLES20.glGetUniformLocation(cubeProgram, "uMVP");
 
+        aPlanePos = GLES20.glGetAttribLocation(planeProgram, "aPos");
+        uPlaneMVP = GLES20.glGetUniformLocation(planeProgram, "uMVP");
+        uPlaneColor = GLES20.glGetUniformLocation(planeProgram, "uColor");
+
         aRippleCorner = GLES20.glGetAttribLocation(rippleProgram, "aCorner");
         uRipples = GLES20.glGetUniformLocation(rippleProgram, "uRipples[0]");
         uRippleAspect = GLES20.glGetUniformLocation(rippleProgram, "uAspect");
@@ -360,12 +409,13 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         GLES20.glEnable(GLES20.GL_BLEND);
 
-        int[] buffers = new int[4];
-        GLES20.glGenBuffers(4, buffers, 0);
+        int[] buffers = new int[5];
+        GLES20.glGenBuffers(5, buffers, 0);
         vbo2D = buffers[0];
         vbo3D = buffers[1];
         vboCubeLines = buffers[2];
         vboRipple = buffers[3];
+        vboCubePlanes = buffers[4];
 
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo2D);
         GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, particleData.length * 4, null,
@@ -376,6 +426,9 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboCubeLines);
         GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, CUBE_LINES.length * 4,
                 cubeLineBuffer, GLES20.GL_STATIC_DRAW);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboCubePlanes);
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, CUBE_PLANES.length * 4,
+                cubePlaneBuffer, GLES20.GL_STATIC_DRAW);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboRipple);
         FloatBuffer rippleFb = ByteBuffer.allocateDirect(RIPPLE_TRIANGLE.length * 4)
                 .order(ByteOrder.nativeOrder()).asFloatBuffer();
@@ -592,6 +645,22 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glDrawArrays(GLES20.GL_LINES, 0, 24);
         GLES20.glDisableVertexAttribArray(aCubePos);
 
+        // Draw three translucent coordinate planes on the far faces of the
+        // cube (red=YZ/X, green=XZ/Y, blue=XY/Z) as an orientation reference.
+        // Drawn before the star and particles so the liquid layers on top.
+        GLES20.glUseProgram(planeProgram);
+        GLES20.glUniformMatrix4fv(uPlaneMVP, 1, false, mvp, 0);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboCubePlanes);
+        GLES20.glEnableVertexAttribArray(aPlanePos);
+        GLES20.glVertexAttribPointer(aPlanePos, 3, GLES20.GL_FLOAT, false, 12, 0);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+        for (int p = 0; p < 3; p++) {
+            float[] col = PLANE_COLORS[p];
+            GLES20.glUniform4f(uPlaneColor, col[0], col[1], col[2], col[3]);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, p * 6, 6);
+        }
+        GLES20.glDisableVertexAttribArray(aPlanePos);
+
         // Draw the invincibility-star sprite into the fluid volume BEFORE the
         // particles. The liquid is then blended on top of it, so the star
         // appears half-submerged inside the flow instead of floating in front.
@@ -630,6 +699,26 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glDisableVertexAttribArray(aPos3D);
         GLES20.glDisableVertexAttribArray(aSpeed3D);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+    }
+
+    private static float[] buildCubePlanes() {
+        // Each plane is two triangles on the far faces of the cube so they
+        // frame the liquid from behind rather than cutting through it.
+        // Plane 0 (YZ, x=-0.5): the four corners at x=-0.5.
+        // Plane 1 (XZ, y=-0.5): the four corners at y=-0.5.
+        // Plane 2 (XY, z=-0.5): the four corners at z=-0.5.
+        final float[] v = {
+                // YZ plane at x = -0.5
+                -0.5f, -0.5f, -0.5f,  -0.5f,  0.5f, -0.5f,  -0.5f,  0.5f,  0.5f,
+                -0.5f, -0.5f, -0.5f,  -0.5f,  0.5f,  0.5f,  -0.5f, -0.5f,  0.5f,
+                // XZ plane at y = -0.5
+                -0.5f, -0.5f, -0.5f,   0.5f, -0.5f, -0.5f,   0.5f, -0.5f,  0.5f,
+                -0.5f, -0.5f, -0.5f,   0.5f, -0.5f,  0.5f,  -0.5f, -0.5f,  0.5f,
+                // XY plane at z = -0.5
+                -0.5f, -0.5f, -0.5f,  -0.5f,  0.5f, -0.5f,   0.5f,  0.5f, -0.5f,
+                -0.5f, -0.5f, -0.5f,   0.5f,  0.5f, -0.5f,   0.5f, -0.5f, -0.5f
+        };
+        return v;
     }
 
     private static float[] buildCubeLines() {
