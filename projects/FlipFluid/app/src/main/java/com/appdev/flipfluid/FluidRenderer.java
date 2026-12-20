@@ -10,14 +10,22 @@ import java.nio.FloatBuffer;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
-/** OpenGL ES 2.0 renderer that steps the FLIP solver and draws its particles. */
+/**
+ * OpenGL ES 2.0 renderer that steps the FLIP solver and draws its particles.
+ * Supports two views: 0 = flat 2D rectangle, 1 = pseudo-3D cube. In 3D the
+ * physics solver stays 2D; particles are spread across a fixed depth layer
+ * and rendered through a perspective camera that can be orbited by dragging.
+ */
 public class FluidRenderer implements GLSurfaceView.Renderer {
 
     public static final int GRID_X = 48;
     public static final int GRID_Y = 72;
     public static final int PARTICLES = 4200;
 
-    private static final String VERTEX_SHADER =
+    public static final int VIEW_2D = 0;
+    public static final int VIEW_3D = 1;
+
+    private static final String VERTEX_SHADER_2D =
             "attribute vec2 aPos;\n" +
             "attribute float aSpeed;\n" +
             "uniform vec2 uDomain;\n" +
@@ -29,12 +37,30 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "void main() {\n" +
             "  vec2 ndc = (aPos / uDomain) * 2.0 - 1.0;\n" +
             "  gl_Position = vec4(ndc, 0.0, 1.0);\n" +
-            // Continuous spatial phase: neighbouring particles twinkle in
-            // sequence, so light waves flow through the liquid instead of
-            // turning into random per-frame noise.
             "  vPhase = dot(aPos, vec2(0.30, 0.18));\n" +
             "  vTwinkle = 0.78 + 0.22 * sin(uTime * 2.6 + vPhase);\n" +
             "  gl_PointSize = uPointSize * (0.9 + 0.25 * vTwinkle);\n" +
+            "  vSpeed = aSpeed;\n" +
+            "}\n";
+
+    private static final String VERTEX_SHADER_3D =
+            "attribute vec3 aPos;\n" +
+            "attribute float aSpeed;\n" +
+            "uniform mat4 uMVP;\n" +
+            "uniform float uPointSize;\n" +
+            "uniform float uTime;\n" +
+            "varying float vSpeed;\n" +
+            "varying float vPhase;\n" +
+            "varying float vTwinkle;\n" +
+            "void main() {\n" +
+            "  vec4 clip = uMVP * vec4(aPos, 1.0);\n" +
+            "  gl_Position = clip;\n" +
+            "  vPhase = dot(aPos, vec3(0.30, 0.18, 0.22));\n" +
+            "  vTwinkle = 0.78 + 0.22 * sin(uTime * 2.6 + vPhase);\n" +
+            // Perspective-scaled sprite: nearer particles render larger.
+            "  float depth = max(clip.w, 0.35);\n" +
+            "  gl_PointSize = clamp(uPointSize * (0.90 / depth), 1.0, 32.0)\n" +
+            "                 * (0.9 + 0.25 * vTwinkle);\n" +
             "  vSpeed = aSpeed;\n" +
             "}\n";
 
@@ -42,6 +68,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "precision mediump float;\n" +
             "uniform float uTime;\n" +
             "uniform float uMode;\n" +
+            "uniform float uAlpha;\n" +
             "varying float vSpeed;\n" +
             "varying float vPhase;\n" +
             "varying float vTwinkle;\n" +
@@ -49,7 +76,6 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "  vec2 p = gl_PointCoord - vec2(0.5);\n" +
             "  float r = length(p);\n" +
             "  if (r > 0.5) discard;\n" +
-            // Crystal body, bright specular core and a four-point star flare.
             "  float body = 1.0 - smoothstep(0.12, 0.46, r);\n" +
             "  float spec = 1.0 - smoothstep(0.0, 0.10, r);\n" +
             "  float sx = abs(p.x);\n" +
@@ -57,14 +83,11 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "  float beamX = (1.0 - smoothstep(0.0, 0.05, sy)) * (1.0 - smoothstep(0.10, 0.5, sx));\n" +
             "  float beamY = (1.0 - smoothstep(0.0, 0.05, sx)) * (1.0 - smoothstep(0.10, 0.5, sy));\n" +
             "  float spark = max(beamX, beamY);\n" +
-            // Two gem palettes: blue (normal) and ruby (heart mode).
             "  float hue = 0.5 + 0.5 * sin(vPhase + uTime * 0.8);\n" +
-            // Blue palette.
             "  vec3 bGem = mix(vec3(0.05, 0.32, 1.00), vec3(0.10, 0.62, 1.00), hue * 0.55);\n" +
             "  bGem = mix(bGem, vec3(0.45, 0.20, 1.00), pow(hue, 6.0) * 0.22);\n" +
             "  bGem = mix(bGem, vec3(0.75, 0.92, 1.00), clamp(vSpeed * 0.15, 0.0, 0.5));\n" +
             "  vec3 bSpec = vec3(0.80, 0.90, 1.00);\n" +
-            // Ruby palette: deep crimson body, bright red/pink highlights.
             "  vec3 rGem = mix(vec3(0.62, 0.02, 0.10), vec3(0.95, 0.10, 0.22), hue * 0.6);\n" +
             "  rGem = mix(rGem, vec3(1.00, 0.35, 0.28), pow(hue, 6.0) * 0.3);\n" +
             "  rGem = mix(rGem, vec3(1.00, 0.72, 0.70), clamp(vSpeed * 0.15, 0.0, 0.5));\n" +
@@ -74,33 +97,85 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "  float energy = (0.30 + body * 0.55 + spark * 0.85) * vTwinkle;\n" +
             "  vec3 color = gem * energy + specColor * spec * vTwinkle * 0.55;\n" +
             "  float alpha = clamp(body * 0.85 + spark * 0.9 + spec, 0.0, 1.0);\n" +
-            "  gl_FragColor = vec4(color, alpha);\n" +
+            "  gl_FragColor = vec4(color, alpha * uAlpha);\n" +
             "}\n";
 
-    private final float[] particleData = new float[PARTICLES * 3];
-    private final FloatBuffer vertexBuffer;
+    private static final String CUBE_VERTEX_SHADER =
+            "attribute vec3 aPos;\n" +
+            "uniform mat4 uMVP;\n" +
+            "void main() {\n" +
+            "  gl_Position = uMVP * vec4(aPos, 1.0);\n" +
+            "}\n";
 
-    private int program = 0;
-    private int aPos = -1;
-    private int aSpeed = -1;
-    private int uDomain = -1;
-    private int uPointSize = -1;
-    private int uTime = -1;
-    private int uMode = -1;
-    private int vbo = 0;
+    private static final String CUBE_FRAGMENT_SHADER =
+            "precision mediump float;\n" +
+            "void main() {\n" +
+            "  gl_FragColor = vec4(0.30, 0.62, 1.0, 0.55);\n" +
+            "}\n";
+
+    // 12 cube edges, 24 vertices, 3 floats each.
+    private static final float[] CUBE_LINES = buildCubeLines();
+
+    private final float[] particleData = new float[PARTICLES * 3];
+    private final float[] cubeParticleData = new float[PARTICLES * 4];
+    private final float[] particleZ = new float[PARTICLES];
+    private final FloatBuffer vertexBuffer;
+    private final FloatBuffer cubeVertexBuffer;
+    private final FloatBuffer cubeLineBuffer;
+
+    private int program2D = 0;
+    private int program3D = 0;
+    private int cubeProgram = 0;
+
+    private int aPos2D = -1, aSpeed2D = -1, uDomain = -1;
+    private int uPointSize2D = -1, uTime2D = -1, uMode2D = -1, uAlpha2D = -1;
+
+    private int aPos3D = -1, aSpeed3D = -1, uMVP3D = -1;
+    private int uPointSize3D = -1, uTime3D = -1, uMode3D = -1, uAlpha3D = -1;
+
+    private int aCubePos = -1, uCubeMVP = -1;
+
+    private int vbo2D = 0;
+    private int vbo3D = 0;
+    private int vboCubeLines = 0;
 
     private long handle = 0;
     private volatile float gravityX = 0.0f;
     private volatile float gravityY = -1.0f;
     private volatile int mode = 0; // 0 = blue rectangle, 1 = ruby heart
-    private float screenAspect = 0.5f; // width / height; set in onSurfaceChanged
+    private volatile int viewMode = VIEW_2D;
+    private volatile float yaw = 26.0f;
+    private volatile float pitch = -16.0f;
+
+    private float screenAspect = 0.5f;
+    private float viewportAspect = 0.5f;
     private float pointSize = 4.0f;
     private long lastFrameNanos = 0;
 
+    private final float[] mvp = new float[16];
+
     public FluidRenderer() {
-        ByteBuffer buffer = ByteBuffer.allocateDirect(particleData.length * 4);
-        buffer.order(ByteOrder.nativeOrder());
-        vertexBuffer = buffer.asFloatBuffer();
+        ByteBuffer b2 = ByteBuffer.allocateDirect(particleData.length * 4);
+        b2.order(ByteOrder.nativeOrder());
+        vertexBuffer = b2.asFloatBuffer();
+
+        ByteBuffer b3 = ByteBuffer.allocateDirect(cubeParticleData.length * 4);
+        b3.order(ByteOrder.nativeOrder());
+        cubeVertexBuffer = b3.asFloatBuffer();
+
+        ByteBuffer bl = ByteBuffer.allocateDirect(CUBE_LINES.length * 4);
+        bl.order(ByteOrder.nativeOrder());
+        cubeLineBuffer = bl.asFloatBuffer();
+        cubeLineBuffer.put(CUBE_LINES);
+        cubeLineBuffer.position(0);
+
+        // Stable pseudo-random depth per particle so the fluid occupies a
+        // volume instead of collapsing into a single flat sheet.
+        for (int i = 0; i < PARTICLES; i++) {
+            double h = Math.sin(i * 12.9898 + 78.233) * 43758.5453;
+            h = h - Math.floor(h);
+            particleZ[i] = (float) (h - 0.5) * 0.92f;
+        }
     }
 
     public void setGravity(float gx, float gy) {
@@ -123,51 +198,90 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         }
     }
 
+    /** Switch view: 0 = flat 2D, 1 = pseudo-3D cube. */
+    public void setViewMode(int view) {
+        viewMode = (view == VIEW_3D) ? VIEW_3D : VIEW_2D;
+        if (viewMode == VIEW_3D) {
+            // Present a pleasant three-quarter view on entry.
+            yaw = 26.0f;
+            pitch = -16.0f;
+        }
+    }
+
+    public int getViewMode() {
+        return viewMode;
+    }
+
+    /** Orbit the 3D cube by a drag delta in pixels. */
+    public void rotateView(float dx, float dy) {
+        if (viewMode != VIEW_3D) return;
+        yaw = (yaw + dx * 0.38f) % 360.0f;
+        pitch += dy * 0.38f;
+        if (pitch > 80.0f) pitch = 80.0f;
+        if (pitch < -80.0f) pitch = -80.0f;
+    }
+
     public void release() {
         if (handle != 0) {
             FluidNative.nativeDestroy(handle);
             handle = 0;
         }
-        if (vbo != 0) {
-            int[] buffers = new int[]{vbo};
-            GLES20.glDeleteBuffers(1, buffers, 0);
-            vbo = 0;
-        }
+        int[] buffers = new int[]{vbo2D, vbo3D, vboCubeLines};
+        GLES20.glDeleteBuffers(3, buffers, 0);
+        vbo2D = 0;
+        vbo3D = 0;
+        vboCubeLines = 0;
     }
 
     @Override
     public void onSurfaceCreated(GL10 gl, EGLConfig config) {
-        program = createProgram(VERTEX_SHADER, FRAGMENT_SHADER);
-        aPos = GLES20.glGetAttribLocation(program, "aPos");
-        aSpeed = GLES20.glGetAttribLocation(program, "aSpeed");
-        uDomain = GLES20.glGetUniformLocation(program, "uDomain");
-        uPointSize = GLES20.glGetUniformLocation(program, "uPointSize");
-        uTime = GLES20.glGetUniformLocation(program, "uTime");
-        uMode = GLES20.glGetUniformLocation(program, "uMode");
+        program2D = createProgram(VERTEX_SHADER_2D, FRAGMENT_SHADER);
+        program3D = createProgram(VERTEX_SHADER_3D, FRAGMENT_SHADER);
+        cubeProgram = createProgram(CUBE_VERTEX_SHADER, CUBE_FRAGMENT_SHADER);
+
+        aPos2D = GLES20.glGetAttribLocation(program2D, "aPos");
+        aSpeed2D = GLES20.glGetAttribLocation(program2D, "aSpeed");
+        uDomain = GLES20.glGetUniformLocation(program2D, "uDomain");
+        uPointSize2D = GLES20.glGetUniformLocation(program2D, "uPointSize");
+        uTime2D = GLES20.glGetUniformLocation(program2D, "uTime");
+        uMode2D = GLES20.glGetUniformLocation(program2D, "uMode");
+        uAlpha2D = GLES20.glGetUniformLocation(program2D, "uAlpha");
+
+        aPos3D = GLES20.glGetAttribLocation(program3D, "aPos");
+        aSpeed3D = GLES20.glGetAttribLocation(program3D, "aSpeed");
+        uMVP3D = GLES20.glGetUniformLocation(program3D, "uMVP");
+        uPointSize3D = GLES20.glGetUniformLocation(program3D, "uPointSize");
+        uTime3D = GLES20.glGetUniformLocation(program3D, "uTime");
+        uMode3D = GLES20.glGetUniformLocation(program3D, "uMode");
+        uAlpha3D = GLES20.glGetUniformLocation(program3D, "uAlpha");
+
+        aCubePos = GLES20.glGetAttribLocation(cubeProgram, "aPos");
+        uCubeMVP = GLES20.glGetUniformLocation(cubeProgram, "uMVP");
 
         GLES20.glClearColor(0.03f, 0.04f, 0.09f, 1.0f);
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         GLES20.glEnable(GLES20.GL_BLEND);
-        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
 
-        // Create a real vertex buffer object. The previous code used VBO-style
-        // offsets in glVertexAttribPointer without ever binding a buffer, which
-        // makes the Adreno driver read from address 0 and crash with SIGSEGV.
-        int[] buffers = new int[1];
-        GLES20.glGenBuffers(1, buffers, 0);
-        vbo = buffers[0];
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo);
-        GLES20.glBufferData(
-                GLES20.GL_ARRAY_BUFFER,
-                particleData.length * 4,
-                null,
+        int[] buffers = new int[3];
+        GLES20.glGenBuffers(3, buffers, 0);
+        vbo2D = buffers[0];
+        vbo3D = buffers[1];
+        vboCubeLines = buffers[2];
+
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo2D);
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, particleData.length * 4, null,
                 GLES20.GL_DYNAMIC_DRAW);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo3D);
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, cubeParticleData.length * 4, null,
+                GLES20.GL_DYNAMIC_DRAW);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboCubeLines);
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, CUBE_LINES.length * 4,
+                cubeLineBuffer, GLES20.GL_STATIC_DRAW);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
 
         if (handle == 0) {
             handle = FluidNative.nativeCreate(GRID_X, GRID_Y, PARTICLES);
             FluidNative.nativeSetAspect(handle, screenAspect);
-            // Apply a mode requested before the surface was ready.
             if (mode != 0) {
                 FluidNative.nativeSetShape(handle, mode);
             }
@@ -178,17 +292,13 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     @Override
     public void onSurfaceChanged(GL10 gl, int width, int height) {
         GLES20.glViewport(0, 0, width, height);
-        // Particle render radius reduced to ~1/3 of the previous size.
         pointSize = Math.max(1.5f, (width / (float) GRID_X) * 0.87f);
-
-        // The grid is stretched over the whole viewport, so tell the solver
-        // the screen aspect ratio to keep the heart from looking like a stripe.
         if (height > 0) {
             screenAspect = (float) width / (float) height;
+            viewportAspect = screenAspect;
             if (handle != 0) {
                 FluidNative.nativeSetAspect(handle, screenAspect);
                 if (mode == 1) {
-                    // Re-scatter particles into the newly shaped heart.
                     FluidNative.nativeReset(handle);
                 }
             }
@@ -207,9 +317,6 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         lastFrameNanos = now;
 
         if (handle != 0) {
-            // Gravity in the solver is expressed in grid cells per frame^2.
-            // In heart mode we heavily reduce gravity so the ruby particles
-            // stay spread across the heart instead of collapsing to the cusp.
             final float forceScale = (mode == 1) ? 0.012f : 0.18f;
             FluidNative.nativeStep(
                     handle,
@@ -220,34 +327,207 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         }
 
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-        GLES20.glUseProgram(program);
-        GLES20.glUniform2f(uDomain, GRID_X, GRID_Y);
-        GLES20.glUniform1f(uPointSize, pointSize);
-        GLES20.glUniform1f(uTime, now / 1_000_000_000.0f);
-        GLES20.glUniform1f(uMode, mode);
+        if (viewMode == VIEW_3D) {
+            draw3D(now);
+        } else {
+            draw2D(now);
+        }
+    }
 
-        // Upload this frame's particle data into the VBO (3 floats per
-        // particle: x, y, speed), then point attributes at VBO byte offsets.
+    private void draw2D(long now) {
+        GLES20.glUseProgram(program2D);
+        GLES20.glUniform2f(uDomain, GRID_X, GRID_Y);
+        GLES20.glUniform1f(uPointSize2D, pointSize);
+        GLES20.glUniform1f(uTime2D, now / 1_000_000_000.0f);
+        GLES20.glUniform1f(uMode2D, mode);
+        GLES20.glUniform1f(uAlpha2D, 1.0f);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+
         vertexBuffer.clear();
         vertexBuffer.put(particleData);
         vertexBuffer.position(0);
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo);
-        GLES20.glBufferData(
-                GLES20.GL_ARRAY_BUFFER,
-                particleData.length * 4,
-                vertexBuffer,
-                GLES20.GL_DYNAMIC_DRAW);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo2D);
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, particleData.length * 4,
+                vertexBuffer, GLES20.GL_DYNAMIC_DRAW);
 
-        GLES20.glEnableVertexAttribArray(aPos);
-        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 12, 0);
-        GLES20.glEnableVertexAttribArray(aSpeed);
-        GLES20.glVertexAttribPointer(aSpeed, 1, GLES20.GL_FLOAT, false, 12, 8);
+        GLES20.glEnableVertexAttribArray(aPos2D);
+        GLES20.glVertexAttribPointer(aPos2D, 2, GLES20.GL_FLOAT, false, 12, 0);
+        GLES20.glEnableVertexAttribArray(aSpeed2D);
+        GLES20.glVertexAttribPointer(aSpeed2D, 1, GLES20.GL_FLOAT, false, 12, 8);
 
         GLES20.glDrawArrays(GLES20.GL_POINTS, 0, PARTICLES);
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
 
-        GLES20.glDisableVertexAttribArray(aPos);
-        GLES20.glDisableVertexAttribArray(aSpeed);
+        GLES20.glDisableVertexAttribArray(aPos2D);
+        GLES20.glDisableVertexAttribArray(aSpeed2D);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+    }
+
+    private void draw3D(long now) {
+        // Map 2D solver positions into the unit cube: x/y normalised, z from
+        // the stable per-particle depth layer.
+        for (int i = 0; i < PARTICLES; i++) {
+            int s = i * 3;
+            int d = i * 4;
+            cubeParticleData[d] = particleData[s] / GRID_X - 0.5f;
+            cubeParticleData[d + 1] = particleData[s + 1] / GRID_Y - 0.5f;
+            cubeParticleData[d + 2] = particleZ[i];
+            cubeParticleData[d + 3] = particleData[s + 2];
+        }
+
+        float[] eye = {0.0f, 0.0f, 2.85f};
+        float[] center = {0.0f, 0.0f, 0.0f};
+        float[] up = {0.0f, 1.0f, 0.0f};
+        float[] proj = new float[16];
+        float[] view = new float[16];
+        float[] model = new float[16];
+        float[] rotY = new float[16];
+        float[] rotX = new float[16];
+        float[] pv = new float[16];
+
+        setPerspective(proj, 45.0f, viewportAspect, 0.1f, 100.0f);
+        setLookAt(view, eye, center, up);
+        setIdentity(rotY);
+        setRotateY(rotY, yaw);
+        setIdentity(rotX);
+        setRotateX(rotX, pitch);
+        multiply(model, rotY, rotX);
+        multiply(pv, proj, view);
+        multiply(mvp, pv, model);
+
+        // Draw the glass-like cube frame first, then additive particles.
+        GLES20.glUseProgram(cubeProgram);
+        GLES20.glUniformMatrix4fv(uCubeMVP, 1, false, mvp, 0);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboCubeLines);
+        GLES20.glEnableVertexAttribArray(aCubePos);
+        GLES20.glVertexAttribPointer(aCubePos, 3, GLES20.GL_FLOAT, false, 12, 0);
+        GLES20.glDrawArrays(GLES20.GL_LINES, 0, 24);
+        GLES20.glDisableVertexAttribArray(aCubePos);
+
+        GLES20.glUseProgram(program3D);
+        GLES20.glUniformMatrix4fv(uMVP3D, 1, false, mvp, 0);
+        GLES20.glUniform1f(uPointSize3D, pointSize * 0.85f);
+        GLES20.glUniform1f(uTime3D, now / 1_000_000_000.0f);
+        GLES20.glUniform1f(uMode3D, mode);
+        GLES20.glUniform1f(uAlpha3D, 0.55f);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE);
+
+        cubeVertexBuffer.clear();
+        cubeVertexBuffer.put(cubeParticleData);
+        cubeVertexBuffer.position(0);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo3D);
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, cubeParticleData.length * 4,
+                cubeVertexBuffer, GLES20.GL_DYNAMIC_DRAW);
+
+        GLES20.glEnableVertexAttribArray(aPos3D);
+        GLES20.glVertexAttribPointer(aPos3D, 3, GLES20.GL_FLOAT, false, 16, 0);
+        GLES20.glEnableVertexAttribArray(aSpeed3D);
+        GLES20.glVertexAttribPointer(aSpeed3D, 1, GLES20.GL_FLOAT, false, 16, 12);
+
+        GLES20.glDrawArrays(GLES20.GL_POINTS, 0, PARTICLES);
+
+        GLES20.glDisableVertexAttribArray(aPos3D);
+        GLES20.glDisableVertexAttribArray(aSpeed3D);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+    }
+
+    private static float[] buildCubeLines() {
+        float[] c = {
+                -0.5f, -0.5f, -0.5f,
+                 0.5f, -0.5f, -0.5f,
+                 0.5f,  0.5f, -0.5f,
+                -0.5f,  0.5f, -0.5f,
+                -0.5f, -0.5f,  0.5f,
+                 0.5f, -0.5f,  0.5f,
+                 0.5f,  0.5f,  0.5f,
+                -0.5f,  0.5f,  0.5f
+        };
+        int[] e = {
+                0, 1, 1, 2, 2, 3, 3, 0,
+                4, 5, 5, 6, 6, 7, 7, 4,
+                0, 4, 1, 5, 2, 6, 3, 7
+        };
+        float[] out = new float[e.length * 3];
+        for (int i = 0; i < e.length; i++) {
+            out[i * 3] = c[e[i] * 3];
+            out[i * 3 + 1] = c[e[i] * 3 + 1];
+            out[i * 3 + 2] = c[e[i] * 3 + 2];
+        }
+        return out;
+    }
+
+    private static void setIdentity(float[] m) {
+        m[0] = 1; m[1] = 0; m[2] = 0; m[3] = 0;
+        m[4] = 0; m[5] = 1; m[6] = 0; m[7] = 0;
+        m[8] = 0; m[9] = 0; m[10] = 1; m[11] = 0;
+        m[12] = 0; m[13] = 0; m[14] = 0; m[15] = 1;
+    }
+
+    private static void setPerspective(float[] m, float fovyDeg, float aspect,
+                                       float near, float far) {
+        float f = (float) (1.0 / Math.tan(Math.toRadians(fovyDeg) / 2.0));
+        m[0] = f / aspect; m[1] = 0; m[2] = 0; m[3] = 0;
+        m[4] = 0; m[5] = f; m[6] = 0; m[7] = 0;
+        m[8] = 0; m[9] = 0;
+        m[10] = (far + near) / (near - far); m[11] = -1;
+        m[12] = 0; m[13] = 0;
+        m[14] = (2 * far * near) / (near - far); m[15] = 0;
+    }
+
+    private static void setLookAt(float[] m, float[] eye, float[] center, float[] up) {
+        float zx = eye[0] - center[0], zy = eye[1] - center[1], zz = eye[2] - center[2];
+        float zl = (float) Math.sqrt(zx * zx + zy * zy + zz * zz);
+        zx /= zl; zy /= zl; zz /= zl;
+        float xx = up[1] * zz - up[2] * zy;
+        float xy = up[2] * zx - up[0] * zz;
+        float xz = up[0] * zy - up[1] * zx;
+        float xl = (float) Math.sqrt(xx * xx + xy * xy + xz * xz);
+        xx /= xl; xy /= xl; xz /= xl;
+        float yx = zy * xz - zz * xy;
+        float yy = zz * xx - zx * xz;
+        float yz = zx * xy - zy * xx;
+        m[0] = xx; m[1] = yx; m[2] = zx; m[3] = 0;
+        m[4] = xy; m[5] = yy; m[6] = zy; m[7] = 0;
+        m[8] = xz; m[9] = yz; m[10] = zz; m[11] = 0;
+        m[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+        m[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+        m[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+        m[15] = 1;
+    }
+
+    private static void setRotateY(float[] m, float deg) {
+        double r = Math.toRadians(deg);
+        float c = (float) Math.cos(r);
+        float s = (float) Math.sin(r);
+        m[0] = c; m[1] = 0; m[2] = -s; m[3] = 0;
+        m[4] = 0; m[5] = 1; m[6] = 0; m[7] = 0;
+        m[8] = s; m[9] = 0; m[10] = c; m[11] = 0;
+        m[12] = 0; m[13] = 0; m[14] = 0; m[15] = 1;
+    }
+
+    private static void setRotateX(float[] m, float deg) {
+        double r = Math.toRadians(deg);
+        float c = (float) Math.cos(r);
+        float s = (float) Math.sin(r);
+        m[0] = 1; m[1] = 0; m[2] = 0; m[3] = 0;
+        m[4] = 0; m[5] = c; m[6] = s; m[7] = 0;
+        m[8] = 0; m[9] = -s; m[10] = c; m[11] = 0;
+        m[12] = 0; m[13] = 0; m[14] = 0; m[15] = 1;
+    }
+
+    /** out = a * b, column-major 4x4. */
+    private static void multiply(float[] out, float[] a, float[] b) {
+        float[] t = new float[16];
+        for (int col = 0; col < 4; col++) {
+            for (int row = 0; row < 4; row++) {
+                t[col * 4 + row] =
+                        a[row] * b[col * 4] +
+                        a[4 + row] * b[col * 4 + 1] +
+                        a[8 + row] * b[col * 4 + 2] +
+                        a[12 + row] * b[col * 4 + 3];
+            }
+        }
+        System.arraycopy(t, 0, out, 0, 16);
     }
 
     private static int createProgram(String vertexSource, String fragmentSource) {
