@@ -30,6 +30,12 @@ public:
     void setShape(int shape) { m_shape = shape; reset(); }
     int shape() const { return m_shape; }
 
+    // Screen aspect ratio (width / height). The renderer stretches the nx x ny
+    // grid over the whole viewport, so on a portrait screen a world-square
+    // heart would appear vertically stretched. The solver uses this to scale
+    // the heart's Y extent so it keeps a natural shape on screen.
+    void setAspect(float aspect) { m_aspect = aspect; }
+
     int particleCount() const { return static_cast<int>(m_particles.size()); }
 
     // Writes 3 floats per particle: x, y, speed.
@@ -41,6 +47,7 @@ private:
     float m_h;
     float m_flipRatio;
     int m_shape;              // 0 = rectangle, 1 = heart
+    float m_aspect;           // screen width / height, for heart aspect compensation
 
     std::vector<Particle> m_particles;
 

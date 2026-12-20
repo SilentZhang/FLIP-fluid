@@ -93,6 +93,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private volatile float gravityX = 0.0f;
     private volatile float gravityY = -1.0f;
     private volatile int mode = 0; // 0 = blue rectangle, 1 = ruby heart
+    private float screenAspect = 0.5f; // width / height; set in onSurfaceChanged
     private float pointSize = 4.0f;
     private long lastFrameNanos = 0;
 
@@ -165,6 +166,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
 
         if (handle == 0) {
             handle = FluidNative.nativeCreate(GRID_X, GRID_Y, PARTICLES);
+            FluidNative.nativeSetAspect(handle, screenAspect);
             // Apply a mode requested before the surface was ready.
             if (mode != 0) {
                 FluidNative.nativeSetShape(handle, mode);
@@ -178,6 +180,19 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glViewport(0, 0, width, height);
         // Particle render radius reduced to ~1/3 of the previous size.
         pointSize = Math.max(1.5f, (width / (float) GRID_X) * 0.87f);
+
+        // The grid is stretched over the whole viewport, so tell the solver
+        // the screen aspect ratio to keep the heart from looking like a stripe.
+        if (height > 0) {
+            screenAspect = (float) width / (float) height;
+            if (handle != 0) {
+                FluidNative.nativeSetAspect(handle, screenAspect);
+                if (mode == 1) {
+                    // Re-scatter particles into the newly shaped heart.
+                    FluidNative.nativeReset(handle);
+                }
+            }
+        }
     }
 
     @Override

@@ -128,6 +128,11 @@ adb install D:\AppDEV\projects\FlipFluid\app\build\outputs\apk\debug\app-debug.a
     的梯度下降投影 + 心形模式下重力减弱到 0.012 + 初始粒子撒满整个心形，
     现在红宝石粒子稳定铺满心形轮廓。启动时加速度计从 0 跳到 9.8 会误触发晃动，
     已用"首个样本只初始化滤波器 + 2.5 秒启动保护"修正。
+11. **心形被拉成长条**：渲染器把 48×72 网格直接铺满竖屏视口，世界坐标里接近
+    正方形的心形被纵向拉伸。已通过 JNI 把屏幕宽高比 `W/H` 传给求解器
+    （`nativeSetAspect` / `onSurfaceChanged`），心形 Y 向缩放改为
+    `scaleY = scaleX · (W/H) · (GRID_Y/GRID_X)`，使一个世界单位在屏幕 X/Y 上
+    等长，心形在屏幕上呈自然比例。切换模式或横竖屏变化时会按新比例重新撒点。
 
 ## 可调参数
 

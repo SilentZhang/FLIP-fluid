@@ -16,6 +16,8 @@ public final class FluidNative {
 
     public static native void nativeSetShape(long handle, int shape);
 
+    public static native void nativeSetAspect(long handle, float aspect);
+
     public static native void nativeDestroy(long handle);
 
     private FluidNative() {

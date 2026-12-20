@@ -51,6 +51,14 @@ Java_com_appdev_flipfluid_FluidNative_nativeSetShape(
 }
 
 JNIEXPORT void JNICALL
+Java_com_appdev_flipfluid_FluidNative_nativeSetAspect(
+        JNIEnv* /*env*/, jclass /*clazz*/, jlong handle, jfloat aspect) {
+    if (handle != 0) {
+        reinterpret_cast<FlipSolver*>(handle)->setAspect(aspect);
+    }
+}
+
+JNIEXPORT void JNICALL
 Java_com_appdev_flipfluid_FluidNative_nativeDestroy(
         JNIEnv* /*env*/, jclass /*clazz*/, jlong handle) {
     delete reinterpret_cast<FlipSolver*>(handle);

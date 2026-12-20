@@ -11,14 +11,24 @@ float rand01() {
 }
 
 // Heart curve is defined in a normalised space where the implicit equation
-// (x^2 + y^2 - 1)^3 - x^2 y^3 <= 0 holds inside. We map grid coords into that
-// space: centre at (nx/2, ny/2), scaled so the heart fills most of the screen.
-// The classic heart has y in [-1.3, 1.0] and x in [-1.15, 1.15].
-void heartToNorm(float wx, float wy, int nx, int ny, float& x, float& y) {
+// (x^2 + y^2 - 1)^3 - x^2 y^3 <= 0 holds inside. The classic heart has roughly
+// y in [-1.3, 1.0] and x in [-1.15, 1.15] (near-square).
+//
+// The renderer maps the nx x ny grid straight onto the whole viewport, so one
+// world-X unit spans W/nx screen pixels while one world-Y unit spans H/ny.
+// On a portrait screen that turns a world-square heart into a tall stripe.
+// We therefore scale world Y by aspect (W/H) relative to X so that one world
+// unit is the same pixel length on both axes and the heart looks natural.
+void heartScales(int nx, int ny, float aspect, float& scaleX, float& scaleY) {
+    scaleX = static_cast<float>(nx) * 0.40f;                 // ~1.15 half-width
+    scaleY = scaleX * aspect * (static_cast<float>(ny) / static_cast<float>(nx));
+}
+
+void heartToNorm(float wx, float wy, int nx, int ny, float aspect, float& x, float& y) {
     const float cx = static_cast<float>(nx) * 0.5f;
     const float cy = static_cast<float>(ny) * 0.5f + 1.0f; // slight upward bias
-    const float scaleX = static_cast<float>(nx) * 0.40f;   // ~1.15 half-width
-    const float scaleY = static_cast<float>(ny) * 0.32f;   // ~1.15 half-height
+    float scaleX, scaleY;
+    heartScales(nx, ny, aspect, scaleX, scaleY);
     x = (wx - cx) / scaleX;
     y = (wy - cy) / scaleY; // grid Y grows up; classic heart lobes at +y
 }
@@ -31,6 +41,7 @@ FlipSolver::FlipSolver(int nx, int ny, int particleCount)
       m_h(1.0f),
       m_flipRatio(0.82f),
       m_shape(0),
+      m_aspect(0.5f), // sensible portrait default; overwritten by onSurfaceChanged
       m_particles(static_cast<std::size_t>(particleCount)),
       m_u(static_cast<std::size_t>((nx + 1) * ny), 0.0f),
       m_v(static_cast<std::size_t>(nx * (ny + 1)), 0.0f),
@@ -49,7 +60,7 @@ FlipSolver::~FlipSolver() = default;
 
 float FlipSolver::heartField(float wx, float wy) const {
     float x, y;
-    heartToNorm(wx, wy, m_nx, m_ny, x, y);
+    heartToNorm(wx, wy, m_nx, m_ny, m_aspect, x, y);
     const float r2 = x * x + y * y - 1.0f;
     return r2 * r2 * r2 - x * x * y * y * y;
 }
@@ -58,12 +69,12 @@ void FlipSolver::heartGradient(float wx, float wy, float& gx, float& gy) const {
     // Analytic gradient of f = (x^2+y^2-1)^3 - x^2 y^3 in normalised space,
     // then chain-rule by 1/scale into world (grid) space.
     float x, y;
-    heartToNorm(wx, wy, m_nx, m_ny, x, y);
+    heartToNorm(wx, wy, m_nx, m_ny, m_aspect, x, y);
     const float r2 = x * x + y * y - 1.0f;
     const float dfx = 6.0f * x * r2 * r2 - 2.0f * x * y * y * y;
     const float dfy = 6.0f * y * r2 * r2 - 3.0f * x * x * y * y;
-    const float scaleX = static_cast<float>(m_nx) * 0.40f;
-    const float scaleY = static_cast<float>(m_ny) * 0.32f;
+    float scaleX, scaleY;
+    heartScales(m_nx, m_ny, m_aspect, scaleX, scaleY);
     gx = dfx / scaleX;
     gy = dfy / scaleY;
 }
@@ -126,8 +137,10 @@ void FlipSolver::reset() {
         // mode so they shimmer and swirl instead of collapsing to the cusp.
         const float cx = static_cast<float>(m_nx) * 0.5f;
         const float cy = static_cast<float>(m_ny) * 0.5f + 1.0f;
-        const float spanX = static_cast<float>(m_nx) * 0.40f * 1.15f;
-        const float spanY = static_cast<float>(m_ny) * 0.32f * 1.15f;
+        float scaleX, scaleY;
+        heartScales(m_nx, m_ny, m_aspect, scaleX, scaleY);
+        const float spanX = scaleX * 1.3f; // heart x reaches ~1.15 in normalised space
+        const float spanY = scaleY * 1.4f; // heart y reaches ~1.3 downward
         std::size_t index = 0;
         int guard = 0;
         while (index < m_particles.size() && guard < 400000) {
