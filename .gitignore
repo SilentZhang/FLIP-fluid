@@ -44,3 +44,4 @@ desktop.ini
 *.o
 *.so
 *.log
+**/.icon-tmp/
