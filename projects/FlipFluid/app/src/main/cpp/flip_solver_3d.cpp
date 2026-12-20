@@ -10,6 +10,20 @@ float rand01_3d() {
     return static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX);
 }
 
+// Stable per-particle/per-cell jitter. Density relaxation uses this to break
+// the symmetry of "all overcrowded particles flee to the single emptiest
+// neighbour", which otherwise makes the whole clump jump in lockstep.
+inline float relaxJitter(std::size_t idx, int i, int j, int k) {
+    unsigned int h = static_cast<unsigned int>(idx) * 73856093u ^
+                     static_cast<unsigned int>(i) * 19349663u ^
+                     static_cast<unsigned int>(j) * 83492791u ^
+                     static_cast<unsigned int>(k) * 12582917u;
+    h ^= h >> 13;
+    h *= 1274126177u;
+    h ^= h >> 16;
+    return static_cast<float>(h & 0xffffu) / 65535.0f;
+}
+
 } // namespace
 
 FlipSolver3D::FlipSolver3D(int n, int particleCount)
@@ -393,9 +407,17 @@ void FlipSolver3D::gridToParticles(float flipRatio) {
 }
 
 void FlipSolver3D::relaxParticles() {
-    const int target = 3;
+    // Push particles out of overcrowded cells so the liquid spreads into a
+    // stable volume instead of packing into a few cells. Two details matter:
+    //  (1) the destination is chosen with a per-particle jitter so all the
+    //      overfull particles in one cell don't flee to the SAME neighbour in
+    //      lockstep (that caused a bright clump that jumped back and forth);
+    //  (2) m_count is updated incrementally as particles move, so later
+    //      particles see the density their neighbours just created.
+    const int target = 2;
     std::fill(m_count.begin(), m_count.end(), 0);
-    for (const Particle3D& pt : m_particles) {
+    for (std::size_t idx = 0; idx < m_particles.size(); ++idx) {
+        const Particle3D& pt = m_particles[idx];
         int i = static_cast<int>(std::floor(pt.x));
         int j = static_cast<int>(std::floor(pt.y));
         int k = static_cast<int>(std::floor(pt.z));
@@ -405,41 +427,52 @@ void FlipSolver3D::relaxParticles() {
         ++m_count[pIdx(i, j, k)];
     }
 
-    const float maxShift = 0.5f;
-    for (Particle3D& pt : m_particles) {
+    const float maxShift = 0.32f;
+    for (std::size_t idx = 0; idx < m_particles.size(); ++idx) {
+        Particle3D& pt = m_particles[idx];
         int i = static_cast<int>(std::floor(pt.x));
         int j = static_cast<int>(std::floor(pt.y));
         int k = static_cast<int>(std::floor(pt.z));
         i = std::max(0, std::min(m_n - 1, i));
         j = std::max(0, std::min(m_n - 1, j));
         k = std::max(0, std::min(m_n - 1, k));
-        const int excess = m_count[pIdx(i, j, k)] - target;
+        const int here = pIdx(i, j, k);
+        const int excess = m_count[here] - target;
         if (excess <= 0) continue;
 
-        int bestI = i, bestJ = j, bestK = k;
-        int bestCount = m_count[pIdx(i, j, k)];
+        // Pick the least crowded neighbour, with a random tie-break so a
+        // clump disperses in many directions instead of one coherent jump.
+        int bestI = -1, bestJ = -1, bestK = -1;
+        float bestScore = 1e9f;
         for (int dk = -1; dk <= 1; ++dk) {
             for (int dj = -1; dj <= 1; ++dj) {
                 for (int di = -1; di <= 1; ++di) {
                     if (di == 0 && dj == 0 && dk == 0) continue;
                     const int ni = i + di, nj = j + dj, nk = k + dk;
                     if (ni < 0 || ni >= m_n || nj < 0 || nj >= m_n || nk < 0 || nk >= m_n) continue;
-                    const int nc = m_count[pIdx(ni, nj, nk)];
-                    if (nc < bestCount) {
-                        bestCount = nc;
+                    const float score = static_cast<float>(m_count[pIdx(ni, nj, nk)])
+                                      + relaxJitter(idx, ni, nj, nk) * 1.6f;
+                    if (score < bestScore) {
+                        bestScore = score;
                         bestI = ni; bestJ = nj; bestK = nk;
                     }
                 }
             }
         }
-        if (bestI == i && bestJ == j && bestK == k) continue;
+        if (bestI < 0) continue;
+
+        const int dest = pIdx(bestI, bestJ, bestK);
+        if (dest != here) {
+            --m_count[here];
+            ++m_count[dest];
+        }
 
         const float dx = static_cast<float>(bestI - i);
         const float dy = static_cast<float>(bestJ - j);
         const float dz = static_cast<float>(bestK - k);
         const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
         if (len < 1e-6f) continue;
-        const float shift = std::min(maxShift, 0.12f * static_cast<float>(excess));
+        const float shift = std::min(maxShift, 0.09f * static_cast<float>(excess));
         pt.x += (dx / len) * shift;
         pt.y += (dy / len) * shift;
         pt.z += (dz / len) * shift;

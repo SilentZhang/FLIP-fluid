@@ -474,7 +474,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             draw2D(now);
         }
         // The lucky star is drawn inside draw3D, before the fluid particles,
-        // so the additive liquid layers over it and it reads as submerged.
+        // so the liquid layers over it and it reads as submerged.
         // The flat 2D view never shows the star, and ruby-heart mode stays clean.
     }
 
@@ -593,9 +593,8 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glDisableVertexAttribArray(aCubePos);
 
         // Draw the invincibility-star sprite into the fluid volume BEFORE the
-        // additive particles. The liquid is then blended on top of it, so the
-        // star appears half-submerged inside the flow instead of floating in
-        // front. The sprite is a self-contained billboard with its own sway.
+        // particles. The liquid is then blended on top of it, so the star
+        // appears half-submerged inside the flow instead of floating in front.
         if (mode == 0) {
             final float t = now / 1_000_000_000.0f;
             float worldY = surfaceY / GRID_Y - 0.5f - 0.22f
@@ -610,7 +609,9 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glUniform1f(uTime3D, now / 1_000_000_000.0f);
         GLES20.glUniform1f(uMode3D, mode);
         GLES20.glUniform1f(uAlpha3D, 0.85f);
-        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE);
+        // Alpha blending (not additive): overlapping particles can no longer
+        // accumulate past white and form a bright, jumping clump.
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
 
         cubeVertexBuffer.clear();
         cubeVertexBuffer.put(cubeParticleData);
