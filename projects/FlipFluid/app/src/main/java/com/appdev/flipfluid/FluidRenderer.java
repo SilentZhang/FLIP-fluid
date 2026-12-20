@@ -466,38 +466,22 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         } else {
             draw2D(now);
         }
-        // Golden star is a blue-water-only decoration; the ruby heart mode
-        // stays clean. Drawn last with additive blending.
-        if (mode == 0) {
-            drawStar(now);
-        }
+        // The lucky star is drawn inside draw3D, before the fluid particles,
+        // so the additive liquid layers over it and it reads as submerged.
+        // The flat 2D view never shows the star, and ruby-heart mode stays clean.
     }
 
     private void drawStar(long now) {
         final float t = now / 1_000_000_000.0f;
 
-        // Build the star's own world transform. It sits on the liquid surface,
-        // bobs gently, and spins slowly about Y so its thickness is visible.
-        float worldY;
-        float starScale;
-        float[] baseMVP;
-        if (viewMode == VIEW_3D) {
-            worldY = surfaceY / GRID_Y - 0.5f + 0.06f
-                    + (float) Math.sin(t * 1.6) * 0.02f;
-            starScale = 0.20f;
-            baseMVP = mvp;
-        } else {
-            worldY = (surfaceY / GRID_Y * 2f - 1f) + 0.06f
-                    + (float) Math.sin(t * 1.6) * 0.03f;
-            // Keep the star on screen even when the liquid fills the view.
-            if (worldY > 0.68f) worldY = 0.68f;
-            if (worldY < -0.68f) worldY = -0.68f;
-            starScale = 0.30f;
-            // Flat view: orthographic projection over [-1,1] in x/y.
-            float[] proj = new float[16];
-            setIdentity(proj);
-            baseMVP = proj;
-        }
+        // Build the star's own world transform in the cube's local space.
+        // It sits slightly BELOW the tracked liquid surface so the additive
+        // particles drawn afterwards wash over it, reading as half-submerged
+        // inside the flow instead of a decal pasted in front of it.
+        float worldY = surfaceY / GRID_Y - 0.5f - 0.22f
+                + (float) Math.sin(t * 1.6) * 0.02f;
+        float starScale = 0.20f;
+        float[] baseMVP = mvp;
 
         float spin = (float) Math.toDegrees(t * 0.55);
         float tilt = -14.0f + (float) Math.sin(t * 0.7) * 5.0f;
@@ -638,6 +622,13 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glVertexAttribPointer(aCubePos, 3, GLES20.GL_FLOAT, false, 12, 0);
         GLES20.glDrawArrays(GLES20.GL_LINES, 0, 24);
         GLES20.glDisableVertexAttribArray(aCubePos);
+
+        // Draw the golden star into the fluid volume BEFORE the additive
+        // particles. The liquid is then blended on top of it, so the star
+        // appears half-submerged inside the flow instead of floating in front.
+        if (mode == 0) {
+            drawStar(now);
+        }
 
         GLES20.glUseProgram(program3D);
         GLES20.glUniformMatrix4fv(uMVP3D, 1, false, mvp, 0);

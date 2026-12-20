@@ -35,12 +35,17 @@ public class MainActivity extends Activity implements SensorEventListener {
     private static final float SHAKE_THRESHOLD = 6.5f;   // m/s^2 of linear accel
     private static final long SHAKE_COOLDOWN_MS = 1500;
     private static final long SHAKE_STARTUP_GUARD_MS = 2500;
+    // After a violent shake, ignore view-button taps for a short window. A
+    // hand gripping and shaking the phone easily brushes the on-screen
+    // toggle, which would otherwise flip 3D back to 2D unexpectedly.
+    private static final long BUTTON_LOCK_MS = 1100;
 
     private final float[] gravityReading = new float[3];
     private volatile float roll = 0.0f;
     private long lastGyroTimeNanos = 0;
     private long lastStatusUpdate = 0;
     private long lastShakeTimeMs = 0;
+    private long lastMotionTimeMs = 0;
     private long appStartTimeMs = System.currentTimeMillis();
     private boolean gravityInitialized = false;
     private int currentMode = 0; // 0 = blue rectangle, 1 = ruby heart
@@ -83,7 +88,15 @@ public class MainActivity extends Activity implements SensorEventListener {
         viewParams.gravity = Gravity.BOTTOM | Gravity.START;
         viewParams.setMargins(dp(16), dp(16), dp(16), dp(16));
         root.addView(viewButton, viewParams);
-        viewButton.setOnClickListener(v -> toggleViewMode());
+        viewButton.setOnClickListener(v -> {
+            // Only the 3D->2D direction is locked after a violent shake, so a
+            // firm grip can never accidentally flip the cube back to 2D.
+            // Tapping to ENTER 3D from the flat view is always accepted.
+            if (is3D && System.currentTimeMillis() - lastMotionTimeMs < BUTTON_LOCK_MS) {
+                return;
+            }
+            toggleViewMode();
+        });
 
         // Bottom-right: reset.
         Button resetButton = new Button(this);
@@ -205,13 +218,9 @@ public class MainActivity extends Activity implements SensorEventListener {
             gravityReading[1] = alpha * event.values[1] + (1 - alpha) * gravityReading[1];
             gravityReading[2] = alpha * event.values[2] + (1 - alpha) * gravityReading[2];
 
-            // Shake-to-heart is a 2D-only feature. In 3D mode dragging the
-            // cube produces motion that would otherwise flip the shape, so
-            // the whole shake detection is disabled while in 3D.
-            if (is3D) return;
-
             // Ignore shakes during startup while the filter settles.
-            if (System.currentTimeMillis() - appStartTimeMs < SHAKE_STARTUP_GUARD_MS) {
+            final long nowMs = System.currentTimeMillis();
+            if (nowMs - appStartTimeMs < SHAKE_STARTUP_GUARD_MS) {
                 return;
             }
 
@@ -219,7 +228,17 @@ public class MainActivity extends Activity implements SensorEventListener {
             final float ly = event.values[1] - gravityReading[1];
             final float lz = event.values[2] - gravityReading[2];
             final float motion = (float) Math.sqrt(lx * lx + ly * ly + lz * lz);
-            final long nowMs = System.currentTimeMillis();
+
+            // Record strong motion in every view so the view button can lock
+            // briefly and a firm grip cannot accidentally toggle the view.
+            if (motion > SHAKE_THRESHOLD) {
+                lastMotionTimeMs = nowMs;
+            }
+
+            // Shake-to-heart is a 2D-only feature. In 3D mode neither shaking
+            // nor dragging may ever change the container shape or the view.
+            if (is3D) return;
+
             if (motion > SHAKE_THRESHOLD && nowMs - lastShakeTimeMs > SHAKE_COOLDOWN_MS) {
                 lastShakeTimeMs = nowMs;
                 currentMode = (currentMode == 0) ? 1 : 0;
