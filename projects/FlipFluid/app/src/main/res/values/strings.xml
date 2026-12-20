@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">FLIP 流体</string>
-    <string name="hint">倾斜手机让液体流动，剧烈晃动切换模式</string>
+    <string name="hint">倾斜手机让液体流动，剧烈晃动切换：水流 → 心形 → 沙漏</string>
     <string name="reset">重置</string>
     <string name="view_3d">3D 立方体</string>
     <string name="view_2d">2D 平面</string>

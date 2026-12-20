@@ -29,6 +29,15 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     // Real liquid surface: enough particles to fill the lower half of the heart
     // so a visible free surface forms instead of a tiny puddle at the cusp.
     private static final int HEART_PARTICLES = 1800;
+    // Hourglass uses a smaller subset: the upper bulb fills densely while a
+    // thin stream drains through the neck, so the falling sand stays readable.
+    // Keep in sync with FlipSolver::setShape (shape 2).
+    private static final int SAND_PARTICLES = 1400;
+    // Hourglass geometry — must mirror flip_solver.cpp constants exactly.
+    private static final float SAND_NECK_HALF_W = 1.9f;
+    private static final float SAND_NECK_HALF_H = 2.4f;
+    private static final float SAND_MARGIN_Y = 2.5f;
+    private static final float SAND_WIDTH_RATIO = 0.40f;
     // Up to four simultaneous ripples in 2D.
     private static final int MAX_RIPPLES = 4;
     private static final long RIPPLE_LIFETIME_NS = 2_600_000_000L;
@@ -103,8 +112,14 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "  rGem = mix(rGem, vec3(1.00, 0.35, 0.28), pow(hue, 6.0) * 0.3);\n" +
             "  rGem = mix(rGem, vec3(1.00, 0.72, 0.70), clamp(vSpeed * 0.15, 0.0, 0.5));\n" +
             "  vec3 rSpec = vec3(1.00, 0.80, 0.82);\n" +
-            "  vec3 gem = mix(bGem, rGem, uMode);\n" +
-            "  vec3 specColor = mix(bSpec, rSpec, uMode);\n" +
+            "  vec3 gGem = mix(vec3(0.72, 0.34, 0.02), vec3(1.00, 0.76, 0.10), hue * 0.65);\n" +
+            "  gGem = mix(gGem, vec3(1.00, 0.94, 0.54), pow(hue, 6.0) * 0.40);\n" +
+            "  gGem = mix(gGem, vec3(1.00, 0.92, 0.62), clamp(vSpeed * 0.15, 0.0, 0.5));\n" +
+            "  vec3 gSpec = vec3(1.00, 0.96, 0.78);\n" +
+            "  float isHeart = step(0.5, uMode) * (1.0 - step(1.5, uMode));\n" +
+            "  float isGold = step(1.5, uMode);\n" +
+            "  vec3 gem = mix(mix(bGem, rGem, isHeart), gGem, isGold);\n" +
+            "  vec3 specColor = mix(mix(bSpec, rSpec, isHeart), gSpec, isGold);\n" +
             "  float energy = (0.30 + body * 0.55 + spark * 0.85) * vTwinkle;\n" +
             "  vec3 color = gem * energy + specColor * spec * vTwinkle * 0.55;\n" +
             "  float alpha = clamp(body * 0.85 + spark * 0.9 + spec, 0.0, 1.0);\n" +
@@ -174,6 +189,22 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "  gl_FragColor = uColor;\n" +
             "}\n";
 
+    // 2D glass outline for the hourglass. Same grid-to-NDC mapping as the
+    // particle shader, so the walls line up exactly with the FLIP domain.
+    private static final String GLASS_VERTEX_SHADER =
+            "attribute vec2 aPos;\n" +
+            "uniform vec2 uDomain;\n" +
+            "void main() {\n" +
+            "  gl_Position = vec4((aPos / uDomain) * 2.0 - 1.0, 0.0, 1.0);\n" +
+            "}\n";
+
+    private static final String GLASS_FRAGMENT_SHADER =
+            "precision mediump float;\n" +
+            "uniform vec4 uColor;\n" +
+            "void main() {\n" +
+            "  gl_FragColor = uColor;\n" +
+            "}\n";
+
     // Three reference planes on the back-bottom-left faces of the cube. Each
     // plane is perpendicular to one axis and tinted with that axis' colour,
     // so dragging the cube still lets you read the XYZ orientation at a glance.
@@ -193,6 +224,10 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     // 12 cube edges, 24 vertices, 3 floats each.
     private static final float[] CUBE_LINES = buildCubeLines();
 
+    // Closed outline of the hourglass glass, in grid (x, y) coordinates.
+    private static final float[] HOURGLASS_OUTLINE = buildHourglassOutline();
+    private static final int HOURGLASS_OUTLINE_COUNT = HOURGLASS_OUTLINE.length / 2;
+
     // Overlapping full-screen triangle covering the whole viewport.
     private static final float[] RIPPLE_TRIANGLE = {
             -1.0f, -1.0f,
@@ -208,12 +243,14 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private final FloatBuffer cubeVertexBuffer;
     private final FloatBuffer cubeLineBuffer;
     private final FloatBuffer cubePlaneBuffer;
+    private final FloatBuffer hourglassBuffer;
 
     private int program2D = 0;
     private int program3D = 0;
     private int cubeProgram = 0;
     private int rippleProgram = 0;
     private int planeProgram = 0;
+    private int glassProgram = 0;
 
     // Self-contained billboard sprite for the classic invincibility star.
     private final StarSprite starSprite = new StarSprite();
@@ -227,12 +264,14 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private int aCubePos = -1, uCubeMVP = -1;
     private int aPlanePos = -1, uPlaneMVP = -1, uPlaneColor = -1;
     private int aRippleCorner = -1, uRipples = -1, uRippleAspect = -1;
+    private int aGlassPos = -1, uGlassDomain = -1, uGlassColor = -1;
 
     private int vbo2D = 0;
     private int vbo3D = 0;
     private int vboCubeLines = 0;
     private int vboRipple = 0;
     private int vboCubePlanes = 0;
+    private int vboGlass = 0;
 
     private float surfaceY = 0.35f; // smoothed liquid surface in grid units
 
@@ -267,6 +306,12 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         ByteBuffer b3 = ByteBuffer.allocateDirect(cubeParticleData.length * 4);
         b3.order(ByteOrder.nativeOrder());
         cubeVertexBuffer = b3.asFloatBuffer();
+
+        ByteBuffer bg = ByteBuffer.allocateDirect(HOURGLASS_OUTLINE.length * 4);
+        bg.order(ByteOrder.nativeOrder());
+        hourglassBuffer = bg.asFloatBuffer();
+        hourglassBuffer.put(HOURGLASS_OUTLINE);
+        hourglassBuffer.position(0);
 
         ByteBuffer bl = ByteBuffer.allocateDirect(CUBE_LINES.length * 4);
         bl.order(ByteOrder.nativeOrder());
@@ -313,9 +358,9 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         }
     }
 
-    /** Switch container shape: 0 = rectangle (blue), 1 = heart (ruby). */
+    /** Switch container shape: 0 = rectangle (blue), 1 = heart, 2 = hourglass. */
     public void setShape(int shape) {
-        if (shape != 0 && shape != 1) return;
+        if (shape < 0 || shape > 2) return;
         mode = shape;
         if (handle != 0) {
             FluidNative.nativeSetShape(handle, shape);
@@ -356,13 +401,15 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             handle3D = 0;
         }
         starSprite.release();
-        int[] buffers = new int[]{vbo2D, vbo3D, vboCubeLines, vboRipple, vboCubePlanes};
-        GLES20.glDeleteBuffers(5, buffers, 0);
+        int[] buffers = new int[]{vbo2D, vbo3D, vboCubeLines, vboRipple,
+                vboCubePlanes, vboGlass};
+        GLES20.glDeleteBuffers(6, buffers, 0);
         vbo2D = 0;
         vbo3D = 0;
         vboCubeLines = 0;
         vboRipple = 0;
         vboCubePlanes = 0;
+        vboGlass = 0;
     }
 
     @Override
@@ -372,6 +419,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         cubeProgram = createProgram(CUBE_VERTEX_SHADER, CUBE_FRAGMENT_SHADER);
         planeProgram = createProgram(PLANE_VERTEX_SHADER, PLANE_FRAGMENT_SHADER);
         rippleProgram = createProgram(RIPPLE_VERTEX_SHADER, RIPPLE_FRAGMENT_SHADER);
+        glassProgram = createProgram(GLASS_VERTEX_SHADER, GLASS_FRAGMENT_SHADER);
         // A recreated EGL context invalidates the star's old program/VBO/texture
         // handles. Drop them so the sprite rebuilds against the current context
         // instead of drawing with stale (or aliased) object names.
@@ -405,17 +453,22 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         uRipples = GLES20.glGetUniformLocation(rippleProgram, "uRipples[0]");
         uRippleAspect = GLES20.glGetUniformLocation(rippleProgram, "uAspect");
 
+        aGlassPos = GLES20.glGetAttribLocation(glassProgram, "aPos");
+        uGlassDomain = GLES20.glGetUniformLocation(glassProgram, "uDomain");
+        uGlassColor = GLES20.glGetUniformLocation(glassProgram, "uColor");
+
         GLES20.glClearColor(0.03f, 0.04f, 0.09f, 1.0f);
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         GLES20.glEnable(GLES20.GL_BLEND);
 
-        int[] buffers = new int[5];
-        GLES20.glGenBuffers(5, buffers, 0);
+        int[] buffers = new int[6];
+        GLES20.glGenBuffers(6, buffers, 0);
         vbo2D = buffers[0];
         vbo3D = buffers[1];
         vboCubeLines = buffers[2];
         vboRipple = buffers[3];
         vboCubePlanes = buffers[4];
+        vboGlass = buffers[5];
 
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo2D);
         GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, particleData.length * 4, null,
@@ -436,6 +489,9 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         rippleFb.position(0);
         GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, RIPPLE_TRIANGLE.length * 4,
                 rippleFb, GLES20.GL_STATIC_DRAW);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboGlass);
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, HOURGLASS_OUTLINE.length * 4,
+                hourglassBuffer, GLES20.GL_STATIC_DRAW);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
 
         if (handle == 0) {
@@ -460,7 +516,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             viewportAspect = screenAspect;
             if (handle != 0) {
                 FluidNative.nativeSetAspect(handle, screenAspect);
-                if (mode == 1) {
+                if (mode != 0) {
                     FluidNative.nativeReset(handle);
                 }
             }
@@ -501,7 +557,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
                 surfaceY += (top - surfaceY) * 0.12f;
             }
         } else if (handle != 0) {
-            // Flat 2D: unchanged rectangle/heart FLIP pipeline.
+            // Flat 2D: rectangle / heart / hourglass FLIP pipeline.
             FluidNative.nativeStep(
                     handle,
                     gravityX * forceScale,
@@ -511,7 +567,8 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             // Track the liquid surface (top of the particle mass) so the
             // lucky star can float half-submerged on it. Heart mode parks its
             // inactive particles at -100, so only scan the active subset.
-            final int active = (mode == 1) ? HEART_PARTICLES : PARTICLES;
+            final int active = (mode == 1) ? HEART_PARTICLES
+                    : (mode == 2) ? SAND_PARTICLES : PARTICLES;
             float top = 0f;
             for (int i = 0; i < active; i++) {
                 float y = particleData[i * 3 + 1];
@@ -531,7 +588,22 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         // The flat 2D view never shows the star, and ruby-heart mode stays clean.
     }
 
+    /** Draw the translucent hourglass wall behind the golden sand. */
+    private void drawGlassOutline() {
+        GLES20.glUseProgram(glassProgram);
+        GLES20.glUniform2f(uGlassDomain, GRID_X, GRID_Y);
+        GLES20.glUniform4f(uGlassColor, 1.0f, 0.78f, 0.26f, 0.55f);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboGlass);
+        GLES20.glEnableVertexAttribArray(aGlassPos);
+        GLES20.glVertexAttribPointer(aGlassPos, 2, GLES20.GL_FLOAT, false, 8, 0);
+        GLES20.glDrawArrays(GLES20.GL_LINE_LOOP, 0, HOURGLASS_OUTLINE_COUNT);
+        GLES20.glDisableVertexAttribArray(aGlassPos);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+    }
+
     private void draw2D(long now) {
+        if (mode == 2) drawGlassOutline();
         GLES20.glUseProgram(program2D);
         GLES20.glUniform2f(uDomain, GRID_X, GRID_Y);
         GLES20.glUniform1f(uPointSize2D, pointSize);
@@ -552,7 +624,8 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glEnableVertexAttribArray(aSpeed2D);
         GLES20.glVertexAttribPointer(aSpeed2D, 1, GLES20.GL_FLOAT, false, 12, 8);
 
-        int drawCount = (mode == 1) ? HEART_PARTICLES : PARTICLES;
+        int drawCount = (mode == 1) ? HEART_PARTICLES
+                : (mode == 2) ? SAND_PARTICLES : PARTICLES;
         GLES20.glDrawArrays(GLES20.GL_POINTS, 0, drawCount);
 
         GLES20.glDisableVertexAttribArray(aPos2D);
@@ -743,6 +816,42 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             out[i * 3 + 1] = c[e[i] * 3 + 1];
             out[i * 3 + 2] = c[e[i] * 3 + 2];
         }
+        return out;
+    }
+
+    /** Mirror of FlipSolver::hourglassHalfWidth — kept in grid units. */
+    private static float sandHalfWidth(float y) {
+        final float neckY = GRID_Y * 0.5f;
+        final float ay = Math.abs(y - neckY);
+        if (ay <= SAND_NECK_HALF_H) return SAND_NECK_HALF_W;
+        final float span = GRID_Y * 0.5f - SAND_MARGIN_Y - SAND_NECK_HALF_H;
+        float t = (ay - SAND_NECK_HALF_H) / (span > 0.1f ? span : 1.0f);
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+        final float maxHalf = GRID_X * SAND_WIDTH_RATIO;
+        return SAND_NECK_HALF_W + (maxHalf - SAND_NECK_HALF_W) * (float) Math.pow(t, 0.82);
+    }
+
+    /** Right wall top-to-bottom, then left wall bottom-to-top (GL_LINE_LOOP). */
+    private static float[] buildHourglassOutline() {
+        final float cx = GRID_X * 0.5f;
+        final float topY = GRID_Y - SAND_MARGIN_Y;
+        final float bottomY = SAND_MARGIN_Y;
+        java.util.ArrayList<Float> pts = new java.util.ArrayList<>();
+        for (float y = topY; y > bottomY; y -= 0.75f) {
+            pts.add(cx + sandHalfWidth(y));
+            pts.add(y);
+        }
+        pts.add(cx + sandHalfWidth(bottomY));
+        pts.add(bottomY);
+        for (float y = bottomY; y < topY; y += 0.75f) {
+            pts.add(cx - sandHalfWidth(y));
+            pts.add(y);
+        }
+        pts.add(cx - sandHalfWidth(topY));
+        pts.add(topY);
+        float[] out = new float[pts.size()];
+        for (int i = 0; i < out.length; i++) out[i] = pts.get(i);
         return out;
     }
 

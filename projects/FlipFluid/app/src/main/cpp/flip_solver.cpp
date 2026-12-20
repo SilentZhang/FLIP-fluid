@@ -33,6 +33,15 @@ void heartToNorm(float wx, float wy, int nx, int ny, float aspect, float& x, flo
     y = (wy - cy) / scaleY; // grid Y grows up; classic heart lobes at +y
 }
 
+// Hourglass geometry, in grid cells. The neck is deliberately ~4 cells wide
+// so a stream of grains can pass through it instead of jamming; everything
+// above and below flares out into a funnel. FluidRenderer duplicates these
+// numbers when it draws the glass outline — keep the two in sync.
+constexpr float kNeckHalfWidth = 1.9f;
+constexpr float kNeckHalfHeight = 2.4f;
+constexpr float kGlassMarginY = 2.5f;
+constexpr float kGlassWidthRatio = 0.40f;
+
 } // namespace
 
 FlipSolver::FlipSolver(int nx, int ny, int particleCount)
@@ -61,6 +70,22 @@ FlipSolver::FlipSolver(int nx, int ny, int particleCount)
 
 FlipSolver::~FlipSolver() = default;
 
+float FlipSolver::hourglassHalfWidth(float y) const {
+    const float neckY = static_cast<float>(m_ny) * 0.5f;
+    const float ay = std::fabs(y - neckY);
+    if (ay <= kNeckHalfHeight) return kNeckHalfWidth;
+    const float span = static_cast<float>(m_ny) * 0.5f
+                       - kGlassMarginY - kNeckHalfHeight;
+    float t = (ay - kNeckHalfHeight) / (span > 0.1f ? span : 1.0f);
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    const float maxHalfWidth = static_cast<float>(m_nx) * kGlassWidthRatio;
+    // A slightly concave flare gives the classic rounded bulb rather than a
+    // straight cone, while still feeding grains smoothly toward the neck.
+    return kNeckHalfWidth
+           + (maxHalfWidth - kNeckHalfWidth) * std::pow(t, 0.82f);
+}
+
 float FlipSolver::heartField(float wx, float wy) const {
     float x, y;
     heartToNorm(wx, wy, m_nx, m_ny, m_aspect, x, y);
@@ -86,6 +111,13 @@ bool FlipSolver::insideDomain(float wx, float wy) const {
     if (m_shape == 1) {
         return heartField(wx, wy) <= 0.0f;
     }
+    if (m_shape == 2) {
+        const float yMin = kGlassMarginY;
+        const float yMax = static_cast<float>(m_ny) - kGlassMarginY;
+        if (wy < yMin || wy > yMax) return false;
+        const float cx = static_cast<float>(m_nx) * 0.5f;
+        return std::fabs(wx - cx) <= hourglassHalfWidth(wy);
+    }
     return wx >= 0.5f && wx <= static_cast<float>(m_nx) - 0.5f &&
            wy >= 0.5f && wy <= static_cast<float>(m_ny) - 0.5f;
 }
@@ -100,6 +132,39 @@ void FlipSolver::constrainToDomain(Particle& pt) const {
         if (pt.y < radius) { pt.y = radius; pt.vy = 0.0f; }
         else if (pt.y > static_cast<float>(m_ny) - radius) {
             pt.y = static_cast<float>(m_ny) - radius; pt.vy = 0.0f;
+        }
+        return;
+    }
+
+    if (m_shape == 2) {
+        const float radius = 0.45f;
+        const float yMin = kGlassMarginY + radius;
+        const float yMax = static_cast<float>(m_ny) - kGlassMarginY - radius;
+        bool clampedY = false;
+        if (pt.y < yMin) { pt.y = yMin; clampedY = true; }
+        else if (pt.y > yMax) { pt.y = yMax; clampedY = true; }
+
+        const float cx = static_cast<float>(m_nx) * 0.5f;
+        const float hw = std::max(0.2f, hourglassHalfWidth(pt.y) - radius);
+        bool clampedX = false;
+        if (pt.x < cx - hw) { pt.x = cx - hw; clampedX = true; }
+        else if (pt.x > cx + hw) { pt.x = cx + hw; clampedX = true; }
+
+        if (clampedY) pt.vy = 0.0f;
+        if (clampedX) {
+            // Project away the outward component against the sloping glass so
+            // grains slide down the funnel toward the neck instead of sticking.
+            const float d = 0.1f;
+            const float slope = (hourglassHalfWidth(pt.y + d)
+                                 - hourglassHalfWidth(pt.y - d)) / (2.0f * d);
+            const float side = (pt.x >= cx) ? 1.0f : -1.0f;
+            float ox = side, oy = -slope;
+            const float len = std::sqrt(ox * ox + oy * oy);
+            if (len > 1e-6f) {
+                ox /= len; oy /= len;
+                const float vn = pt.vx * ox + pt.vy * oy;
+                if (vn > 0.0f) { pt.vx -= ox * vn; pt.vy -= oy * vn; }
+            }
         }
         return;
     }
@@ -176,6 +241,42 @@ void FlipSolver::reset() {
             p.hx = p.x; p.hy = p.y;
             p.phase = 0.0f;
         }
+    } else if (m_shape == 2) {
+        // Sand starts packed in the upper bulb. The normal FLIP pipeline then
+        // drains it through the neck; flipping the phone reverses gravity and
+        // the flow reverses with it, exactly like a real hourglass.
+        const float cx = static_cast<float>(m_nx) * 0.5f;
+        const float neckY = static_cast<float>(m_ny) * 0.5f;
+        const float yLow = neckY + 0.6f;
+        const float yHigh = static_cast<float>(m_ny) - kGlassMarginY - 1.0f;
+        const float maxHalf = static_cast<float>(m_nx) * kGlassWidthRatio;
+        std::size_t index = 0;
+        auto place = [&](float px, float py) {
+            Particle& p = m_particles[index++];
+            p.x = px; p.y = py;
+            p.vx = 0.0f; p.vy = 0.0f;
+            p.hx = px; p.hy = py;
+            p.phase = rand01() * 6.2831853f;
+        };
+        int guard = 0;
+        while (index + 1 < static_cast<std::size_t>(m_activeCount) && guard < 400000) {
+            ++guard;
+            const float dx = (rand01() * 2.0f - 1.0f) * maxHalf;
+            const float y = yLow + rand01() * (yHigh - yLow);
+            if (!insideDomain(cx + dx, y)) continue;
+            place(cx + dx, y);
+            place(cx - dx, y);
+        }
+        while (index < static_cast<std::size_t>(m_activeCount)) {
+            place(cx, yLow + 0.5f);
+        }
+        for (std::size_t i = static_cast<std::size_t>(m_activeCount); i < m_particles.size(); ++i) {
+            Particle& p = m_particles[i];
+            p.x = -100.0f; p.y = -100.0f;
+            p.vx = 0.0f; p.vy = 0.0f;
+            p.hx = p.x; p.hy = p.y;
+            p.phase = 0.0f;
+        }
     } else {
         // Dam-break style initial block in the lower-left area.
         const float spacing = 0.72f;
@@ -225,11 +326,11 @@ void FlipSolver::clearGrid() {
 void FlipSolver::markFluidCells() {
     std::fill(m_fluid.begin(), m_fluid.end(), 0);
     std::fill(m_solid.begin(), m_solid.end(), 0);
-    // Heart mode: every cell whose centre lies OUTSIDE the heart is a solid
-    // wall, not air. This distinction is essential — treating the sloped wall
-    // as a free surface (p=0) lets the liquid leak sideways and collapse into
-    // the cusp. Solid walls use Neumann pressure so they hold a water column.
-    if (m_shape == 1) {
+    // Heart / hourglass: every cell whose centre lies OUTSIDE the container
+    // is a solid wall, not air. This distinction is essential — treating a
+    // sloped wall as a free surface (p=0) lets the liquid leak through it.
+    // Solid walls use Neumann pressure so they hold a hydrostatic column.
+    if (m_shape != 0) {
         for (int j = 0; j < m_ny; ++j) {
             for (int i = 0; i < m_nx; ++i) {
                 if (!insideDomain(static_cast<float>(i) + 0.5f,
@@ -259,11 +360,11 @@ void FlipSolver::markFluidCells() {
             for (const auto& nb : nbs) {
                 const int ni = i + nb[0], nj = j + nb[1];
                 if (ni < 0 || ni >= m_nx || nj < 0 || nj >= m_ny) continue;
-                // In heart mode the pressure domain must not spill past the
-                // sloped wall: cells whose centre is outside the heart stay
-                // air (p=0), so the liquid is backed by the wall instead of
-                // leaking through it and jittering against constrainToDomain.
-                if (m_shape == 1 &&
+                // The pressure domain must not spill past a sloped wall:
+                // cells whose centre is outside the container stay air (p=0),
+                // so the liquid is backed by the wall instead of leaking
+                // through it and jittering against constrainToDomain.
+                if (m_shape != 0 &&
                     !insideDomain(static_cast<float>(ni) + 0.5f,
                                   static_cast<float>(nj) + 0.5f)) continue;
                 dilated[pIdx(ni, nj)] = 1;
@@ -356,15 +457,15 @@ void FlipSolver::applyForces(float gx, float gy, float dt) {
 }
 
 void FlipSolver::project(int iterations) {
-    const bool heart = (m_shape == 1);
-    // Solid walls: no normal flow through the boundary. For the heart the
-    // container wall is the set of solid cells; for the rectangle it is the
-    // grid border (solid mask stays empty there).
+    const bool wallShape = (m_shape != 0);
+    // Solid walls: no normal flow through the boundary. For the heart and
+    // hourglass the wall is the set of solid cells; for the rectangle it is
+    // the grid border (solid mask stays empty there).
     for (int j = 0; j < m_ny; ++j) {
         for (int i = 0; i <= m_nx; ++i) {
             if (i == 0 || i == m_nx ||
-                (heart && ((i > 0 && m_solid[pIdx(i - 1, j)]) ||
-                           (i < m_nx && m_solid[pIdx(i, j)])))) {
+                (wallShape && ((i > 0 && m_solid[pIdx(i - 1, j)]) ||
+                               (i < m_nx && m_solid[pIdx(i, j)])))) {
                 m_u[uIdx(i, j)] = 0.0f;
             }
         }
@@ -372,8 +473,8 @@ void FlipSolver::project(int iterations) {
     for (int i = 0; i < m_nx; ++i) {
         for (int j = 0; j <= m_ny; ++j) {
             if (j == 0 || j == m_ny ||
-                (heart && ((j > 0 && m_solid[pIdx(i, j - 1)]) ||
-                           (j < m_ny && m_solid[pIdx(i, j)])))) {
+                (wallShape && ((j > 0 && m_solid[pIdx(i, j - 1)]) ||
+                               (j < m_ny && m_solid[pIdx(i, j)])))) {
                 m_v[vIdx(i, j)] = 0.0f;
             }
         }
@@ -530,8 +631,13 @@ void FlipSolver::relaxParticles() {
     }
 
     const float maxShift = 0.50f;
+    const float neckY = static_cast<float>(m_ny) * 0.5f;
     for (int idx = 0; idx < m_activeCount; ++idx) {
         Particle& pt = m_particles[idx];
+        // The hourglass neck must meter the flow. Density relaxation moves
+        // positions directly, so without this guard it teleports grains past
+        // the bottleneck and the bulb drains in under a second.
+        if (m_shape == 2 && std::fabs(pt.y - neckY) < 9.0f) continue;
         int i = static_cast<int>(std::floor(pt.x));
         int j = static_cast<int>(std::floor(pt.y));
         i = std::max(0, std::min(m_nx - 1, i));
@@ -573,11 +679,20 @@ void FlipSolver::relaxParticles() {
 }
 
 void FlipSolver::advect(float dt) {
-    const float maxSpeed = 6.0f;
+    const float neckY = static_cast<float>(m_ny) * 0.5f;
     for (int idx = 0; idx < m_activeCount; ++idx) {
         Particle& pt = m_particles[idx];
-        pt.vx *= 0.99f;
-        pt.vy *= 0.99f;
+        // The hourglass neck meters the flow: grains slow down while crossing
+        // it so the upper bulb drains over seconds, then fall freely into the
+        // lower bulb — the behaviour that makes an hourglass read as one.
+        float damping = 0.99f;
+        float maxSpeed = 6.0f;
+        if (m_shape == 2 && std::fabs(pt.y - neckY) < 9.0f) {
+            damping = 0.65f;
+            maxSpeed = 0.3f;
+        }
+        pt.vx *= damping;
+        pt.vy *= damping;
 
         const float speed = std::sqrt(pt.vx * pt.vx + pt.vy * pt.vy);
         if (speed > maxSpeed) {
@@ -594,9 +709,9 @@ void FlipSolver::advect(float dt) {
 }
 
 void FlipSolver::step(float gx, float gy, float dt) {
-    // Both shapes run the same FLIP pipeline so gravity produces a real,
+    // All three shapes run the same FLIP pipeline so gravity produces a real,
     // tiltable free surface. The container geometry is enforced solely by
-    // insideDomain()/constrainToDomain() (rectangular walls vs. heart curve).
+    // insideDomain()/constrainToDomain() (box, heart curve, hourglass funnels).
     clearGrid();
     markFluidCells();
     particlesToGrid();

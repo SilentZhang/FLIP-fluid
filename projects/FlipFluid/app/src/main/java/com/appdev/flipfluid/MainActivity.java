@@ -34,9 +34,10 @@ public class MainActivity extends Activity implements SensorEventListener {
     private TextView statusView;
     private Button viewButton;
 
-    // Shake-to-heart must take a deliberate burst of several hard shakes, not
+    // Shake-to-switch must take a deliberate burst of several hard shakes, not
     // one bump from a firm grip. Hysteresis (HIGH arms a peak, LOW re-arms)
     // keeps one continuous motion from counting as multiple peaks.
+    // 2D shape cycle: blue rectangle -> ruby heart -> golden hourglass -> blue.
     private static final float SHAKE_PEAK_HIGH = 9.5f;   // m/s^2 linear accel
     private static final float SHAKE_PEAK_LOW = 4.0f;    // must drop below to re-arm
     private static final int SHAKE_PEAKS_REQUIRED = 3;   // peaks inside the window
@@ -59,7 +60,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     private long shakeWindowStartMs = 0;
     private long appStartTimeMs = System.currentTimeMillis();
     private boolean gravityInitialized = false;
-    private int currentMode = 0; // 0 = blue rectangle, 1 = ruby heart
+    private int currentMode = 0; // 0 = blue rectangle, 1 = ruby heart, 2 = gold hourglass
 
     private boolean is3D = false;
     private float lastTouchX = 0f;
@@ -186,8 +187,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         renderer.setViewMode(is3D ? FluidRenderer.VIEW_3D : FluidRenderer.VIEW_2D);
         viewButton.setText(getString(is3D ? R.string.view_2d : R.string.view_3d));
         if (is3D) {
-            // Heart mode is a 2D implicit shape; force the blue rectangle so
-            // the cube never contains a flattened heart.
+            // Heart and hourglass are 2D implicit shapes; force the blue
+            // rectangle so the cube never contains a flattened outline.
             currentMode = 0;
             renderer.setShape(0);
         }
@@ -273,7 +274,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                 lastMotionTimeMs = nowMs;
             }
 
-            // Shake-to-heart is a 2D-only feature. In 3D mode neither shaking
+            // Shake-to-switch is a 2D-only feature. In 3D mode neither shaking
             // nor dragging may ever change the container shape or the view.
             if (is3D) return;
 
@@ -295,7 +296,8 @@ public class MainActivity extends Activity implements SensorEventListener {
                         && nowMs - lastShakeTimeMs > SHAKE_COOLDOWN_MS) {
                     lastShakeTimeMs = nowMs;
                     shakePeakCount = 0;
-                    currentMode = (currentMode == 0) ? 1 : 0;
+                    // Blue rectangle -> ruby heart -> golden hourglass -> blue.
+                    currentMode = (currentMode + 1) % 3;
                     renderer.setShape(currentMode);
                 }
             }
@@ -322,7 +324,7 @@ public class MainActivity extends Activity implements SensorEventListener {
                 }
                 renderer.setGravity3D(gx, gy, gz);
             } else {
-                // Flat 2D path (rectangle + heart) unchanged.
+                // Flat 2D path (rectangle + heart + hourglass) unchanged.
                 // When the phone lies flat, in-plane gravity is ~0. Fade
                 // towards "down" so the liquid still settles somewhere visible.
                 float planar = (float) Math.sqrt(gx * gx + gy * gy);
@@ -354,7 +356,8 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private void updateStatus(boolean force) {
         int degrees = Math.round((float) Math.toDegrees(roll));
-        String modeText = (currentMode == 1) ? "红宝石心形" : "蓝色水流";
+        String modeText = (currentMode == 1) ? "红宝石心形"
+                : (currentMode == 2) ? "金色沙漏" : "蓝色水流";
         String viewText = is3D ? "3D 立方体" : "2D 平面";
         String gesture = is3D ? "拖动旋转" : "晃动切模式";
         statusView.setText(getString(R.string.hint) + "\n"

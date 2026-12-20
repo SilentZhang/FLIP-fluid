@@ -29,14 +29,18 @@ public:
 
     void reset();
 
-    // 0 = rectangular container, 1 = heart-shaped container.
+    // 0 = rectangular container, 1 = heart-shaped container, 2 = hourglass.
     void setShape(int shape) {
+        if (shape < 0 || shape > 2) return;
         m_shape = shape;
         const int total = static_cast<int>(m_particles.size());
-        // The heart renders only the first HEART_PARTICLES (1800) so the liquid
-        // has enough volume to form a visible surface; run physics on the same
-        // subset. Keep this in sync with FluidRenderer.HEART_PARTICLES.
-        m_activeCount = (shape == 1) ? (total < 1800 ? total : 1800) : total;
+        // Heart and hourglass render only a subset so individual grains are
+        // visible and the flow reads clearly. Keep these counts in sync with
+        // FluidRenderer.HEART_PARTICLES / SAND_PARTICLES.
+        int wanted = total;
+        if (shape == 1) wanted = 1800;
+        else if (shape == 2) wanted = 1400;
+        m_activeCount = total < wanted ? total : wanted;
         reset();
     }
     int shape() const { return m_shape; }
@@ -57,8 +61,8 @@ private:
     int m_ny;
     float m_h;
     float m_flipRatio;
-    int m_shape;              // 0 = rectangle, 1 = heart
-    int m_activeCount;        // particles participating in physics (600 for heart)
+    int m_shape;              // 0 = rectangle, 1 = heart, 2 = hourglass
+    int m_activeCount;        // particles participating in physics
     float m_aspect;           // screen width / height, for heart aspect compensation
     float m_heartTime;        // animation clock for the calm heart drift
 
@@ -88,6 +92,10 @@ private:
     void gridToParticles(float flipRatio);
     void advect(float dt);
     void relaxParticles();
+
+    // Half-width of the hourglass at a world-space Y (grid cells). Two
+    // funnels meet at a narrow neck so gravity drives sand through the gap.
+    float hourglassHalfWidth(float y) const;
 
     // Signed value of the heart implicit curve at a world-space point.
     // Negative inside, positive outside. Units are grid cells.
