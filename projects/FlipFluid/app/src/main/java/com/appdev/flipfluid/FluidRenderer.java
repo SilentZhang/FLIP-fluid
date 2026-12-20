@@ -6,7 +6,6 @@ import android.opengl.GLSurfaceView;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
-import java.util.ArrayList;
 
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
@@ -114,102 +113,6 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "  gl_FragColor = vec4(0.30, 0.62, 1.0, 0.55);\n" +
             "}\n";
 
-    // Golden lucky star: a real extruded 3D five-pointed star with front,
-    // back and side faces. Normals drive diffuse + specular lighting so the
-    // solid shows genuine depth as it spins and as the cube is orbited.
-    private static final String STAR_VERTEX_SHADER =
-            "attribute vec3 aPos;\n" +
-            "attribute vec3 aNormal;\n" +
-            "uniform mat4 uMVP;\n" +
-            "varying vec3 vNormal;\n" +
-            "varying float vFacing;\n" +
-            "varying vec2 vLocal;\n" +
-            "void main() {\n" +
-            "  gl_Position = uMVP * vec4(aPos, 1.0);\n" +
-            "  vNormal = aNormal;\n" +
-            "  vFacing = aNormal.z;\n" +
-            "  vLocal = aPos.xy;\n" +
-            "}\n";
-
-    private static final String STAR_FRAGMENT_SHADER =
-            "precision mediump float;\n" +
-            "uniform float uTime;\n" +
-            "varying vec3 vNormal;\n" +
-            "varying float vFacing;\n" +
-            "varying vec2 vLocal;\n" +
-            "void main() {\n" +
-            "  vec3 N = normalize(vNormal);\n" +
-            "  vec3 L = normalize(vec3(0.45, 0.75, 0.62));\n" +
-            "  float diff = max(dot(N, L), 0.0);\n" +
-            "  float spec = pow(max(dot(N, normalize(L + vec3(0.0, 0.0, 1.0))), 0.0), 24.0);\n" +
-            "  float pulse = 0.92 + 0.08 * sin(uTime * 2.2);\n" +
-            "  vec3 gold = vec3(1.0, 0.72, 0.12);\n" +
-            "  vec3 bright = vec3(1.0, 0.96, 0.62);\n" +
-            "  float front = smoothstep(-0.2, 0.6, vFacing);\n" +
-            // Keep every face golden and self-lit; lighting only adds depth.
-            "  vec3 col = gold * (0.85 + 0.45 * diff)\n" +
-            "           + bright * spec * 1.0\n" +
-            "           + bright * front * 0.22;\n" +
-            // Classic Mario invincibility star: two tall dark eyes with a
-            // white vertical glint, and NO mouth. Front (+Z) face only.
-            "  float faceAlpha = smoothstep(0.55, 0.85, vFacing);\n" +
-            "  vec2 e1 = (vLocal - vec2(-0.26, 0.12)) / vec2(0.115, 0.21);\n" +
-            "  vec2 e2 = (vLocal - vec2( 0.26, 0.12)) / vec2(0.115, 0.21);\n" +
-            "  float eye = max(1.0 - smoothstep(0.90, 1.06, length(e1)),\n" +
-            "                  1.0 - smoothstep(0.90, 1.06, length(e2)));\n" +
-            "  eye *= faceAlpha;\n" +
-            // Bright vertical highlight inside each eye (the "shiny" look).
-            "  vec2 g1 = (vLocal - vec2(-0.26, 0.17)) / vec2(0.035, 0.12);\n" +
-            "  vec2 g2 = (vLocal - vec2( 0.26, 0.17)) / vec2(0.035, 0.12);\n" +
-            "  float glint = max(1.0 - smoothstep(0.85, 1.1, length(g1)),\n" +
-            "                    1.0 - smoothstep(0.85, 1.1, length(g2)));\n" +
-            "  glint *= faceAlpha;\n" +
-            "  col = mix(col, vec3(0.10, 0.05, 0.02), eye);\n" +
-            "  col = mix(col, vec3(1.0, 0.98, 0.92), glint);\n" +
-            "  gl_FragColor = vec4(col * pulse, 1.0);\n" +
-            "}\n";
-
-    // Soft additive halo behind the solid star, so it still reads as glowing.
-    private static final String GLOW_VERTEX_SHADER =
-            "attribute vec2 aCorner;\n" +
-            "uniform vec2 uCenter;\n" +
-            "uniform float uSize;\n" +
-            "uniform float uAspect;\n" +
-            "varying vec2 vUv;\n" +
-            "void main() {\n" +
-            "  vUv = aCorner;\n" +
-            "  vec2 off = aCorner * uSize;\n" +
-            "  off.x /= uAspect;\n" +
-            "  gl_Position = vec4(uCenter + off, 0.0, 1.0);\n" +
-            "}\n";
-
-    private static final String GLOW_FRAGMENT_SHADER =
-            "precision mediump float;\n" +
-            "uniform float uTime;\n" +
-            "varying vec2 vUv;\n" +
-            "void main() {\n" +
-            "  vec2 p = vUv;\n" +
-            "  float r = length(p);\n" +
-            "  float halo = exp(-r * r * 5.0) * 0.4;\n" +
-            "  float fx = exp(-abs(p.y) * 22.0) * exp(-abs(p.x) * 3.0);\n" +
-            "  float fy = exp(-abs(p.x) * 22.0) * exp(-abs(p.y) * 3.0);\n" +
-            "  float flare = max(fx, fy) * 0.38;\n" +
-            "  float pulse = 0.85 + 0.15 * sin(uTime * 2.2);\n" +
-            "  vec3 gold = vec3(1.0, 0.72, 0.22);\n" +
-            "  gl_FragColor = vec4(gold * (halo + flare) * pulse, 1.0);\n" +
-            "}\n";
-
-    private static final float[] STAR_QUAD = {
-            -1f, -1f,
-             1f, -1f,
-            -1f,  1f,
-             1f,  1f
-    };
-
-    // Extruded star mesh: interleaved position(3) + normal(3), non-indexed.
-    private static final float[] STAR_MESH = buildStarMesh();
-    private static final int STAR_MESH_VERTICES = STAR_MESH.length / 6;
-
     // 12 cube edges, 24 vertices, 3 floats each.
     private static final float[] CUBE_LINES = buildCubeLines();
 
@@ -223,8 +126,9 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private int program2D = 0;
     private int program3D = 0;
     private int cubeProgram = 0;
-    private int starProgram = 0;
-    private int glowProgram = 0;
+
+    // Self-contained billboard sprite for the classic invincibility star.
+    private final StarSprite starSprite = new StarSprite();
 
     private int aPos2D = -1, aSpeed2D = -1, uDomain = -1;
     private int uPointSize2D = -1, uTime2D = -1, uMode2D = -1, uAlpha2D = -1;
@@ -234,18 +138,10 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
 
     private int aCubePos = -1, uCubeMVP = -1;
 
-    private int aStarPos = -1, aStarNormal = -1, uStarMVP = -1, uStarTime = -1;
-    private int aGlowCorner = -1, uGlowCenter = -1, uGlowSize = -1;
-    private int uGlowAspect = -1, uGlowTime = -1;
-
     private int vbo2D = 0;
     private int vbo3D = 0;
     private int vboCubeLines = 0;
-    private int vboStarMesh = 0;
-    private int vboGlow = 0;
 
-    private final FloatBuffer starMeshBuffer;
-    private final FloatBuffer glowQuadBuffer;
     private float surfaceY = 0.35f; // smoothed liquid surface in grid units
 
     private long handle = 0;
@@ -277,18 +173,6 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         cubeLineBuffer = bl.asFloatBuffer();
         cubeLineBuffer.put(CUBE_LINES);
         cubeLineBuffer.position(0);
-
-        ByteBuffer sm = ByteBuffer.allocateDirect(STAR_MESH.length * 4);
-        sm.order(ByteOrder.nativeOrder());
-        starMeshBuffer = sm.asFloatBuffer();
-        starMeshBuffer.put(STAR_MESH);
-        starMeshBuffer.position(0);
-
-        ByteBuffer bg = ByteBuffer.allocateDirect(STAR_QUAD.length * 4);
-        bg.order(ByteOrder.nativeOrder());
-        glowQuadBuffer = bg.asFloatBuffer();
-        glowQuadBuffer.put(STAR_QUAD);
-        glowQuadBuffer.position(0);
 
         // Stable pseudo-random depth per particle so the fluid occupies a
         // volume instead of collapsing into a single flat sheet.
@@ -347,13 +231,12 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             FluidNative.nativeDestroy(handle);
             handle = 0;
         }
-        int[] buffers = new int[]{vbo2D, vbo3D, vboCubeLines, vboStarMesh, vboGlow};
-        GLES20.glDeleteBuffers(5, buffers, 0);
+        starSprite.release();
+        int[] buffers = new int[]{vbo2D, vbo3D, vboCubeLines};
+        GLES20.glDeleteBuffers(3, buffers, 0);
         vbo2D = 0;
         vbo3D = 0;
         vboCubeLines = 0;
-        vboStarMesh = 0;
-        vboGlow = 0;
     }
 
     @Override
@@ -361,8 +244,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         program2D = createProgram(VERTEX_SHADER_2D, FRAGMENT_SHADER);
         program3D = createProgram(VERTEX_SHADER_3D, FRAGMENT_SHADER);
         cubeProgram = createProgram(CUBE_VERTEX_SHADER, CUBE_FRAGMENT_SHADER);
-        starProgram = createProgram(STAR_VERTEX_SHADER, STAR_FRAGMENT_SHADER);
-        glowProgram = createProgram(GLOW_VERTEX_SHADER, GLOW_FRAGMENT_SHADER);
+        starSprite.create();
 
         aPos2D = GLES20.glGetAttribLocation(program2D, "aPos");
         aSpeed2D = GLES20.glGetAttribLocation(program2D, "aSpeed");
@@ -383,28 +265,15 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         aCubePos = GLES20.glGetAttribLocation(cubeProgram, "aPos");
         uCubeMVP = GLES20.glGetUniformLocation(cubeProgram, "uMVP");
 
-        aStarPos = GLES20.glGetAttribLocation(starProgram, "aPos");
-        aStarNormal = GLES20.glGetAttribLocation(starProgram, "aNormal");
-        uStarMVP = GLES20.glGetUniformLocation(starProgram, "uMVP");
-        uStarTime = GLES20.glGetUniformLocation(starProgram, "uTime");
-
-        aGlowCorner = GLES20.glGetAttribLocation(glowProgram, "aCorner");
-        uGlowCenter = GLES20.glGetUniformLocation(glowProgram, "uCenter");
-        uGlowSize = GLES20.glGetUniformLocation(glowProgram, "uSize");
-        uGlowAspect = GLES20.glGetUniformLocation(glowProgram, "uAspect");
-        uGlowTime = GLES20.glGetUniformLocation(glowProgram, "uTime");
-
         GLES20.glClearColor(0.03f, 0.04f, 0.09f, 1.0f);
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         GLES20.glEnable(GLES20.GL_BLEND);
 
-        int[] buffers = new int[5];
-        GLES20.glGenBuffers(5, buffers, 0);
+        int[] buffers = new int[3];
+        GLES20.glGenBuffers(3, buffers, 0);
         vbo2D = buffers[0];
         vbo3D = buffers[1];
         vboCubeLines = buffers[2];
-        vboStarMesh = buffers[3];
-        vboGlow = buffers[4];
 
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo2D);
         GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, particleData.length * 4, null,
@@ -415,12 +284,6 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboCubeLines);
         GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, CUBE_LINES.length * 4,
                 cubeLineBuffer, GLES20.GL_STATIC_DRAW);
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboStarMesh);
-        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, STAR_MESH.length * 4,
-                starMeshBuffer, GLES20.GL_STATIC_DRAW);
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboGlow);
-        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, STAR_QUAD.length * 4,
-                glowQuadBuffer, GLES20.GL_STATIC_DRAW);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
 
         if (handle == 0) {
@@ -488,90 +351,6 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         // The lucky star is drawn inside draw3D, before the fluid particles,
         // so the additive liquid layers over it and it reads as submerged.
         // The flat 2D view never shows the star, and ruby-heart mode stays clean.
-    }
-
-    private void drawStar(long now) {
-        final float t = now / 1_000_000_000.0f;
-
-        // Build the star's own world transform in the cube's local space.
-        // It sits slightly BELOW the tracked liquid surface so the additive
-        // particles drawn afterwards wash over it, reading as half-submerged
-        // inside the flow instead of a decal pasted in front of it.
-        float worldY = surfaceY / GRID_Y - 0.5f - 0.22f
-                + (float) Math.sin(t * 1.6) * 0.02f;
-        float starScale = 0.038f;
-        float[] baseMVP = mvp;
-
-        // Gentle sway instead of a full spin: keeps the smiley facing the
-        // camera while still revealing the solid's thickness and lit sides.
-        float spin = 28.0f * (float) Math.sin(t * 0.6);
-        float tilt = -12.0f + (float) Math.sin(t * 0.7) * 6.0f;
-        float[] ry = new float[16];
-        float[] rx = new float[16];
-        setIdentity(ry);
-        setRotateY(ry, spin);
-        setIdentity(rx);
-        setRotateX(rx, tilt);
-        float[] rot = new float[16];
-        multiply(rot, ry, rx);
-
-        float[] trans = new float[16];
-        setIdentity(trans);
-        trans[12] = 0f;
-        trans[13] = worldY;
-        trans[14] = 0f;
-        float[] scale = new float[16];
-        setIdentity(scale);
-        scale[0] = starScale;
-        scale[5] = starScale;
-        scale[10] = starScale;
-
-        float[] model = new float[16];
-        float[] tmp = new float[16];
-        multiply(tmp, trans, rot);
-        multiply(model, tmp, scale);
-        float[] starMVP = new float[16];
-        multiply(starMVP, baseMVP, model);
-
-        // Project the star centre and its local axes to NDC so the halo sits
-        // exactly behind the solid star in both 2D and 3D views.
-        float[] c = projectNdc(starMVP, 0f, 0f, 0f);
-        float[] ax = projectNdc(starMVP, 1f, 0f, 0f);
-        float[] ay = projectNdc(starMVP, 0f, 1f, 0f);
-        float haloX = c[0];
-        float haloY = c[1];
-        float haloSize = Math.max(
-                Math.abs(ax[0] - c[0]) + Math.abs(ax[1] - c[1]),
-                Math.abs(ay[0] - c[0]) + Math.abs(ay[1] - c[1])) * 1.15f;
-        if (haloSize < 0.05f) haloSize = 0.1f;
-        if (haloSize > 0.5f) haloSize = 0.5f;
-
-        // Soft additive halo first (behind the solid), then the lit solid star.
-        GLES20.glUseProgram(glowProgram);
-        GLES20.glUniform2f(uGlowCenter, haloX, haloY);
-        GLES20.glUniform1f(uGlowSize, haloSize);
-        GLES20.glUniform1f(uGlowAspect, viewportAspect);
-        GLES20.glUniform1f(uGlowTime, t);
-        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE);
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboGlow);
-        GLES20.glEnableVertexAttribArray(aGlowCorner);
-        GLES20.glVertexAttribPointer(aGlowCorner, 2, GLES20.GL_FLOAT, false, 8, 0);
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
-        GLES20.glDisableVertexAttribArray(aGlowCorner);
-
-        GLES20.glUseProgram(starProgram);
-        GLES20.glUniformMatrix4fv(uStarMVP, 1, false, starMVP, 0);
-        GLES20.glUniform1f(uStarTime, t);
-        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboStarMesh);
-        GLES20.glEnableVertexAttribArray(aStarPos);
-        GLES20.glVertexAttribPointer(aStarPos, 3, GLES20.GL_FLOAT, false, 24, 0);
-        GLES20.glEnableVertexAttribArray(aStarNormal);
-        GLES20.glVertexAttribPointer(aStarNormal, 3, GLES20.GL_FLOAT, false, 24, 12);
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, STAR_MESH_VERTICES);
-        GLES20.glDisableVertexAttribArray(aStarPos);
-        GLES20.glDisableVertexAttribArray(aStarNormal);
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
     }
 
     private void draw2D(long now) {
@@ -644,11 +423,16 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glDrawArrays(GLES20.GL_LINES, 0, 24);
         GLES20.glDisableVertexAttribArray(aCubePos);
 
-        // Draw the golden star into the fluid volume BEFORE the additive
-        // particles. The liquid is then blended on top of it, so the star
-        // appears half-submerged inside the flow instead of floating in front.
+        // Draw the invincibility-star sprite into the fluid volume BEFORE the
+        // additive particles. The liquid is then blended on top of it, so the
+        // star appears half-submerged inside the flow instead of floating in
+        // front. The sprite is a self-contained billboard with its own sway.
         if (mode == 0) {
-            drawStar(now);
+            final float t = now / 1_000_000_000.0f;
+            float worldY = surfaceY / GRID_Y - 0.5f - 0.22f
+                    + (float) Math.sin(t * 1.6) * 0.02f;
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+            starSprite.draw(mvp, worldY, viewportAspect, now);
         }
 
         GLES20.glUseProgram(program3D);
@@ -676,79 +460,6 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glDisableVertexAttribArray(aPos3D);
         GLES20.glDisableVertexAttribArray(aSpeed3D);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
-    }
-
-    /**
-     * Builds a non-indexed extruded 5-point star. Each vertex is
-     * position(3) + normal(3). Front/back faces are triangle fans; each rim
-     * edge gets a side quad with an outward normal so the solid has visible
-     * thickness when seen from an angle.
-     */
-    private static float[] buildStarMesh() {
-        final int points = 10;
-        final float outerR = 1.0f;
-        final float innerR = 0.42f;
-        final float depth = 0.24f;
-        float[] ox = new float[points];
-        float[] oy = new float[points];
-        for (int i = 0; i < points; i++) {
-            double ang = Math.toRadians(90.0 + i * 36.0);
-            float r = (i % 2 == 0) ? outerR : innerR;
-            ox[i] = (float) (Math.cos(ang) * r);
-            oy[i] = (float) (Math.sin(ang) * r);
-        }
-
-        ArrayList<Float> v = new ArrayList<>();
-        // Depth test is off, so draw order decides visibility. Paint the
-        // BACK face first, then the sides, and the FRONT face LAST so the
-        // smiley painted on the front is never overpainted by the back.
-        // Back face (z = -depth), normal -Z.
-        for (int i = 0; i < points; i++) {
-            int j = (i + 1) % points;
-            pushStarVertex(v, 0f, 0f, -depth, 0f, 0f, -1f);
-            pushStarVertex(v, ox[j], oy[j], -depth, 0f, 0f, -1f);
-            pushStarVertex(v, ox[i], oy[i], -depth, 0f, 0f, -1f);
-        }
-        // Side faces: outward normal from the rim edge direction.
-        for (int i = 0; i < points; i++) {
-            int j = (i + 1) % points;
-            float dx = ox[j] - ox[i];
-            float dy = oy[j] - oy[i];
-            float len = (float) Math.sqrt(dx * dx + dy * dy);
-            float nx = dy / len;
-            float ny = -dx / len;
-            pushStarVertex(v, ox[i], oy[i], depth, nx, ny, 0f);
-            pushStarVertex(v, ox[j], oy[j], depth, nx, ny, 0f);
-            pushStarVertex(v, ox[j], oy[j], -depth, nx, ny, 0f);
-            pushStarVertex(v, ox[i], oy[i], depth, nx, ny, 0f);
-            pushStarVertex(v, ox[j], oy[j], -depth, nx, ny, 0f);
-            pushStarVertex(v, ox[i], oy[i], -depth, nx, ny, 0f);
-        }
-        // Front face (z = +depth), normal +Z — drawn LAST, carries the face.
-        for (int i = 0; i < points; i++) {
-            int j = (i + 1) % points;
-            pushStarVertex(v, 0f, 0f, depth, 0f, 0f, 1f);
-            pushStarVertex(v, ox[i], oy[i], depth, 0f, 0f, 1f);
-            pushStarVertex(v, ox[j], oy[j], depth, 0f, 0f, 1f);
-        }
-        float[] out = new float[v.size()];
-        for (int i = 0; i < v.size(); i++) out[i] = v.get(i);
-        return out;
-    }
-
-    private static void pushStarVertex(ArrayList<Float> v, float x, float y, float z,
-                                       float nx, float ny, float nz) {
-        v.add(x); v.add(y); v.add(z);
-        v.add(nx); v.add(ny); v.add(nz);
-    }
-
-    /** Projects a local point through a column-major MVP into NDC (x, y). */
-    private static float[] projectNdc(float[] m, float x, float y, float z) {
-        float cx = m[0] * x + m[4] * y + m[8] * z + m[12];
-        float cy = m[1] * x + m[5] * y + m[9] * z + m[13];
-        float cw = m[3] * x + m[7] * y + m[11] * z + m[15];
-        if (cw < 0.0001f) cw = 0.0001f;
-        return new float[]{cx / cw, cy / cw};
     }
 
     private static float[] buildCubeLines() {
