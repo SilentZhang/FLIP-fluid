@@ -81,7 +81,7 @@ private:
     // Heart mode uses a calm, independent drift instead of the FLIP pipeline:
     // particles stay spread across the heart, gently hovering near their home
     // spot with a slow swirl, so they never collapse to the bottom or clump.
-    void stepHeart(float dt);
+    void stepHeart(float gx, float gy, float dt);
 
     // Signed value of the heart implicit curve at a world-space point.
     // Negative inside, positive outside. Units are grid cells.

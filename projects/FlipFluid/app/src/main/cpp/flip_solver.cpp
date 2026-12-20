@@ -543,46 +543,37 @@ void FlipSolver::advect(float dt) {
     }
 }
 
-void FlipSolver::stepHeart(float dt) {
-    // Heart mode bypasses FLIP entirely: pressure projection + density
-    // relaxation are what make a liquid settle into a pool and jitter into
-    // clumps — exactly what a ruby heart should never do.
-    //
-    // Instead, each particle's TARGET position = its home + a slow, smooth
-    // travelling wave. Because the wave is a function of the home position
-    // (not per-particle randomness), neighbouring gems move together like a
-    // real fluid, and the whole cloud keeps filling the heart. The wave is
-    // mirror-symmetric: horizontal displacement is odd in ux, vertical is
-    // even, so the two lobes stay exact mirrors at every instant.
-    m_heartTime += dt * 0.016f;
-    const float t = m_heartTime;
-
-    const float cx = static_cast<float>(m_nx) * 0.5f;
-    const float cy = static_cast<float>(m_ny) * 0.5f + 1.0f;
+void FlipSolver::stepHeart(float gx, float gy, float dt) {
+    // Gravity-driven fluid inside the heart. The gravity vector (gx,gy) sets
+    // a BOUNDED target offset for the whole cloud: target = home + gravity*A.
+    // Particles follow their target with a spring + damping. This gives the
+    // behaviour of liquid in a tilted container:
+    //   - tilt/shake changes gravity -> the target moves -> gems flow that way;
+    //   - the offset is bounded (never accumulates), so gems never pile up
+    //     against the boundary or collapse into a dense blob;
+    //   - per-particle home keeps the cloud evenly spread across the heart;
+    //   - damping gives coherent, calm motion (no snap-together clumps).
+    // This is deliberately NOT the FLIP pipeline (no pressure projection or
+    // density relaxation), which is what caused sinking and clumping before.
     float scaleX, scaleY;
     heartScales(m_nx, m_ny, m_aspect, scaleX, scaleY);
 
-    const float spring = 0.13f;    // follow the moving target closely
-    const float damping = 0.80f;   // smooth, coherent, no abrupt clumping
+    const float spring = 0.14f;   // follow the moving target closely
+    const float damping = 0.82f;  // smooth, coherent, no abrupt clumping
+    const float ampX = 4.5f;      // max horizontal drift (grid units)
+    const float ampY = 3.5f;      // max vertical drift (grid units)
+
+    // Clamp gravity magnitude so an aggressive shake stays bounded.
+    const float gmag = std::sqrt(gx * gx + gy * gy);
+    const float gscale = (gmag > 1.5f) ? (1.5f / gmag) : 1.0f;
+    const float offX = gx * gscale * ampX;
+    const float offY = gy * gscale * ampY;
 
     for (Particle& pt : m_particles) {
-        // Home position in normalised heart coordinates.
-        const float ux = (pt.hx - cx) / scaleX;
-        const float uy = (pt.hy - cy) / scaleY;
-
-        // Travelling wave: phase shifts with height so the flow visibly
-        // propagates. x displacement is odd in ux, y displacement even.
-        const float dx = ux * 0.16f * std::sin(t * 1.7f + uy * 3.2f);
-        const float dy = 0.11f * std::cos(t * 1.3f + uy * 2.6f)
-                         * (1.0f - 0.35f * ux * ux);
-
-        const float targetX = pt.hx + dx * scaleX;
-        const float targetY = pt.hy + dy * scaleY;
-
-        const float tvx = (targetX - pt.x) * spring;
-        const float tvy = (targetY - pt.y) * spring;
-        pt.vx = pt.vx * damping + tvx * (1.0f - damping);
-        pt.vy = pt.vy * damping + tvy * (1.0f - damping);
+        const float targetX = pt.hx + offX;
+        const float targetY = pt.hy + offY;
+        pt.vx = pt.vx * damping + (targetX - pt.x) * spring * (1.0f - damping);
+        pt.vy = pt.vy * damping + (targetY - pt.y) * spring * (1.0f - damping);
 
         pt.x += pt.vx * dt;
         pt.y += pt.vy * dt;
@@ -592,8 +583,8 @@ void FlipSolver::stepHeart(float dt) {
 
 void FlipSolver::step(float gx, float gy, float dt) {
     if (m_shape == 1) {
-        // Calm, shape-preserving heart: no gravity, no pressure, no relaxation.
-        stepHeart(dt);
+        // Gravity-driven heart fluid (no FLIP pressure/relaxation).
+        stepHeart(gx, gy, dt);
         return;
     }
     clearGrid();

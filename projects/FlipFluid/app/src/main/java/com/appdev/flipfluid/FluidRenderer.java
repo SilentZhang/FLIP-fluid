@@ -408,7 +408,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         lastFrameNanos = now;
 
         if (handle != 0) {
-            final float forceScale = (mode == 1) ? 0.012f : 0.18f;
+            final float forceScale = (mode == 1) ? 1.0f : 0.18f;
             FluidNative.nativeStep(
                     handle,
                     gravityX * forceScale,
