@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowFullscreen">true</item>
         <item name="android:windowNoTitle">true</item>
+        <!-- Fullscreen is intentionally off: with edge-to-edge on targetSdk 35,
+             the gesture nav bar overlaps bottom content. Insets are handled in
+             MainActivity so the reset button stays above the system bar. -->
     </style>
 </resources>

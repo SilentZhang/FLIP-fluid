@@ -51,7 +51,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         statusView.setTextSize(14f);
         statusView.setShadowLayer(3f, 1f, 1f, Color.BLACK);
         statusView.setText(getString(R.string.hint));
-        FrameLayout.LayoutParams statusParams = new FrameLayout.LayoutParams(
+        final FrameLayout.LayoutParams statusParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         statusParams.gravity = Gravity.TOP | Gravity.START;
@@ -60,7 +60,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         Button resetButton = new Button(this);
         resetButton.setText(getString(R.string.reset));
-        FrameLayout.LayoutParams buttonParams = new FrameLayout.LayoutParams(
+        final FrameLayout.LayoutParams buttonParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         buttonParams.gravity = Gravity.BOTTOM | Gravity.END;
@@ -69,6 +69,17 @@ public class MainActivity extends Activity implements SensorEventListener {
         resetButton.setOnClickListener(v -> renderer.reset());
 
         setContentView(root);
+
+        // Keep the fluid canvas edge-to-edge, but shift the overlay controls
+        // into the safe area so the status text and reset button are never
+        // hidden behind the system status / gesture-navigation bars.
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            statusParams.topMargin = dp(16) + insets.getSystemWindowInsetTop();
+            statusView.setLayoutParams(statusParams);
+            buttonParams.bottomMargin = dp(16) + insets.getSystemWindowInsetBottom();
+            resetButton.setLayoutParams(buttonParams);
+            return insets;
+        });
 
         sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
         if (sensorManager != null) {
