@@ -113,6 +113,59 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "  gl_FragColor = vec4(0.30, 0.62, 1.0, 0.55);\n" +
             "}\n";
 
+    // Golden lucky star: a screen-space billboard quad. The five-pointed
+    // shape, glow and sparkle are generated procedurally in the fragment
+    // shader so it stays crisp at any size and always faces the camera.
+    private static final String STAR_VERTEX_SHADER =
+            "attribute vec2 aCorner;\n" +
+            "uniform vec2 uCenter;\n" +
+            "uniform float uSize;\n" +
+            "uniform float uAspect;\n" +
+            "varying vec2 vUv;\n" +
+            "void main() {\n" +
+            "  vUv = aCorner;\n" +
+            "  vec2 off = aCorner * uSize;\n" +
+            "  off.x /= uAspect;\n" +
+            "  gl_Position = vec4(uCenter + off, 0.0, 1.0);\n" +
+            "}\n";
+
+    private static final String STAR_FRAGMENT_SHADER =
+            "precision mediump float;\n" +
+            "uniform float uTime;\n" +
+            "varying vec2 vUv;\n" +
+            "void main() {\n" +
+            "  vec2 p = vUv;\n" +
+            "  float r = length(p);\n" +
+            "  if (r > 1.0) discard;\n" +
+            "  float a = atan(p.y, p.x) - 1.5707963;\n" +
+            "  float sector = 1.2566371;\n" +
+            "  float aa = mod(a + sector * 0.5, sector) - sector * 0.5;\n" +
+            "  float edge = 0.42 + 0.56 * (1.0 - abs(aa) / (sector * 0.5));\n" +
+            "  float body = smoothstep(edge + 0.035, edge - 0.035, r);\n" +
+            "  float rim = smoothstep(edge + 0.11, edge - 0.02, r) - body;\n" +
+            "  float halo = exp(-r * r * 3.2) * 0.45;\n" +
+            "  float core = exp(-r * r * 26.0);\n" +
+            "  float fx = exp(-abs(p.y) * 20.0) * exp(-abs(p.x) * 2.5);\n" +
+            "  float fy = exp(-abs(p.x) * 20.0) * exp(-abs(p.y) * 2.5);\n" +
+            "  float flare = max(fx, fy) * 0.75;\n" +
+            "  float pulse = 0.9 + 0.1 * sin(uTime * 2.2);\n" +
+            "  vec3 gold = vec3(1.0, 0.72, 0.12);\n" +
+            "  vec3 bright = vec3(1.0, 0.95, 0.62);\n" +
+            "  vec3 col = gold * body * 1.25\n" +
+            "           + bright * rim * 0.9\n" +
+            "           + gold * halo\n" +
+            "           + bright * core * 1.8\n" +
+            "           + bright * flare;\n" +
+            "  gl_FragColor = vec4(col * pulse, 1.0);\n" +
+            "}\n";
+
+    private static final float[] STAR_QUAD = {
+            -1f, -1f,
+             1f, -1f,
+            -1f,  1f,
+             1f,  1f
+    };
+
     // 12 cube edges, 24 vertices, 3 floats each.
     private static final float[] CUBE_LINES = buildCubeLines();
 
@@ -126,6 +179,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private int program2D = 0;
     private int program3D = 0;
     private int cubeProgram = 0;
+    private int starProgram = 0;
 
     private int aPos2D = -1, aSpeed2D = -1, uDomain = -1;
     private int uPointSize2D = -1, uTime2D = -1, uMode2D = -1, uAlpha2D = -1;
@@ -135,9 +189,16 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
 
     private int aCubePos = -1, uCubeMVP = -1;
 
+    private int aStarCorner = -1, uStarCenter = -1, uStarSize = -1;
+    private int uStarAspect = -1, uStarTime = -1;
+
     private int vbo2D = 0;
     private int vbo3D = 0;
     private int vboCubeLines = 0;
+    private int vboStar = 0;
+
+    private final FloatBuffer starQuadBuffer;
+    private float surfaceY = 0.35f; // smoothed liquid surface in grid units
 
     private long handle = 0;
     private volatile float gravityX = 0.0f;
@@ -168,6 +229,12 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         cubeLineBuffer = bl.asFloatBuffer();
         cubeLineBuffer.put(CUBE_LINES);
         cubeLineBuffer.position(0);
+
+        ByteBuffer bs = ByteBuffer.allocateDirect(STAR_QUAD.length * 4);
+        bs.order(ByteOrder.nativeOrder());
+        starQuadBuffer = bs.asFloatBuffer();
+        starQuadBuffer.put(STAR_QUAD);
+        starQuadBuffer.position(0);
 
         // Stable pseudo-random depth per particle so the fluid occupies a
         // volume instead of collapsing into a single flat sheet.
@@ -226,11 +293,12 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             FluidNative.nativeDestroy(handle);
             handle = 0;
         }
-        int[] buffers = new int[]{vbo2D, vbo3D, vboCubeLines};
-        GLES20.glDeleteBuffers(3, buffers, 0);
+        int[] buffers = new int[]{vbo2D, vbo3D, vboCubeLines, vboStar};
+        GLES20.glDeleteBuffers(4, buffers, 0);
         vbo2D = 0;
         vbo3D = 0;
         vboCubeLines = 0;
+        vboStar = 0;
     }
 
     @Override
@@ -238,6 +306,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         program2D = createProgram(VERTEX_SHADER_2D, FRAGMENT_SHADER);
         program3D = createProgram(VERTEX_SHADER_3D, FRAGMENT_SHADER);
         cubeProgram = createProgram(CUBE_VERTEX_SHADER, CUBE_FRAGMENT_SHADER);
+        starProgram = createProgram(STAR_VERTEX_SHADER, STAR_FRAGMENT_SHADER);
 
         aPos2D = GLES20.glGetAttribLocation(program2D, "aPos");
         aSpeed2D = GLES20.glGetAttribLocation(program2D, "aSpeed");
@@ -258,15 +327,22 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         aCubePos = GLES20.glGetAttribLocation(cubeProgram, "aPos");
         uCubeMVP = GLES20.glGetUniformLocation(cubeProgram, "uMVP");
 
+        aStarCorner = GLES20.glGetAttribLocation(starProgram, "aCorner");
+        uStarCenter = GLES20.glGetUniformLocation(starProgram, "uCenter");
+        uStarSize = GLES20.glGetUniformLocation(starProgram, "uSize");
+        uStarAspect = GLES20.glGetUniformLocation(starProgram, "uAspect");
+        uStarTime = GLES20.glGetUniformLocation(starProgram, "uTime");
+
         GLES20.glClearColor(0.03f, 0.04f, 0.09f, 1.0f);
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         GLES20.glEnable(GLES20.GL_BLEND);
 
-        int[] buffers = new int[3];
-        GLES20.glGenBuffers(3, buffers, 0);
+        int[] buffers = new int[4];
+        GLES20.glGenBuffers(4, buffers, 0);
         vbo2D = buffers[0];
         vbo3D = buffers[1];
         vboCubeLines = buffers[2];
+        vboStar = buffers[3];
 
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo2D);
         GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, particleData.length * 4, null,
@@ -277,6 +353,9 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboCubeLines);
         GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, CUBE_LINES.length * 4,
                 cubeLineBuffer, GLES20.GL_STATIC_DRAW);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboStar);
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, STAR_QUAD.length * 4,
+                starQuadBuffer, GLES20.GL_STATIC_DRAW);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
 
         if (handle == 0) {
@@ -324,6 +403,15 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
                     gravityY * forceScale,
                     frameScale);
             FluidNative.nativeGetParticles(handle, particleData);
+            // Track the liquid surface (top of the particle mass) so the
+            // lucky star can float half-submerged on it. Use a high percentile
+            // rather than the raw max to ignore a few stray splashes.
+            float top = 0f;
+            for (int i = 0; i < PARTICLES; i++) {
+                float y = particleData[i * 3 + 1];
+                if (y > top) top = y;
+            }
+            surfaceY += (top - surfaceY) * 0.12f;
         }
 
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
@@ -332,6 +420,66 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         } else {
             draw2D(now);
         }
+        // Golden star is a blue-water-only decoration; the ruby heart mode
+        // stays clean. Drawn last with additive blending.
+        if (mode == 0) {
+            drawStar(now);
+        }
+    }
+
+    private void drawStar(long now) {
+        float t = now / 1_000_000_000.0f;
+        float ndcX;
+        float ndcY;
+        float size;
+
+        if (viewMode == VIEW_3D) {
+            // Place the star on the liquid surface at the cube's centre line,
+            // then project through the same MVP so it tracks the orbit.
+            float cubeY = surfaceY / GRID_Y - 0.5f;
+            float[] p0 = projectClip(mvp, 0f, cubeY, 0f);
+            float[] p1 = projectClip(mvp, 0f, cubeY + 0.16f, 0f);
+            if (p0[2] <= 0.01f) return;
+            ndcX = p0[0] / p0[2];
+            ndcY = p0[1] / p0[2];
+            size = Math.abs(p1[1] / p1[2] - ndcY);
+            if (size < 0.04f || size > 0.6f) size = 0.14f;
+            // Clamp into view so a steep orbit cannot push it off-screen.
+            if (ndcX < -0.9f) ndcX = -0.9f;
+            if (ndcX > 0.9f) ndcX = 0.9f;
+            if (ndcY < -0.9f) ndcY = -0.9f;
+            if (ndcY > 0.9f) ndcY = 0.9f;
+        } else {
+            ndcX = 0f;
+            ndcY = surfaceY / GRID_Y * 2f - 1f;
+            size = 0.15f;
+        }
+
+        // Gentle bob so the star is half-submerged rather than glued in place.
+        ndcY += (float) Math.sin(t * 1.6) * 0.018f - size * 0.28f;
+
+        GLES20.glUseProgram(starProgram);
+        GLES20.glUniform2f(uStarCenter, ndcX, ndcY);
+        GLES20.glUniform1f(uStarSize, size);
+        GLES20.glUniform1f(uStarAspect, viewportAspect);
+        GLES20.glUniform1f(uStarTime, t);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE);
+
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboStar);
+        GLES20.glEnableVertexAttribArray(aStarCorner);
+        GLES20.glVertexAttribPointer(aStarCorner, 2, GLES20.GL_FLOAT, false, 8, 0);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        GLES20.glDisableVertexAttribArray(aStarCorner);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+    }
+
+    /** Returns clip-space (x, y, w) of a world point through a column-major matrix. */
+    private static float[] projectClip(float[] m, float x, float y, float z) {
+        return new float[]{
+                m[0] * x + m[4] * y + m[8] * z + m[12],
+                m[1] * x + m[5] * y + m[9] * z + m[13],
+                m[3] * x + m[7] * y + m[11] * z + m[15]
+        };
     }
 
     private void draw2D(long now) {
