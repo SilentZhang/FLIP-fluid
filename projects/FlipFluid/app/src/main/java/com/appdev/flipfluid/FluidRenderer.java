@@ -20,6 +20,9 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
 
     public static final int GRID_X = 48;
     public static final int GRID_Y = 72;
+    // True-3D solver grid. 16^3 keeps particle density high enough (~2/cell
+    // in the lower half) for a readable liquid body, and runs cheaply.
+    public static final int GRID_3D = 16;
     public static final int PARTICLES = 4200;
     // Heart mode renders only a subset so individual gems are visible and the
     // flow reads clearly; blue rectangle keeps the full dense fluid.
@@ -166,8 +169,9 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     };
 
     private final float[] particleData = new float[PARTICLES * 3];
+    // True 3D solver output: 4 floats (x, y, z, speed) per particle.
+    private final float[] particleData3D = new float[PARTICLES * 4];
     private final float[] cubeParticleData = new float[PARTICLES * 4];
-    private final float[] particleZ = new float[PARTICLES];
     private final FloatBuffer vertexBuffer;
     private final FloatBuffer cubeVertexBuffer;
     private final FloatBuffer cubeLineBuffer;
@@ -197,8 +201,10 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private float surfaceY = 0.35f; // smoothed liquid surface in grid units
 
     private long handle = 0;
+    private long handle3D = 0; // independent true-3D solver
     private volatile float gravityX = 0.0f;
     private volatile float gravityY = -1.0f;
+    private volatile float gravityZ = 0.0f;
     private volatile int mode = 0; // 0 = blue rectangle, 1 = ruby heart
     private volatile int viewMode = VIEW_2D;
     private volatile float yaw = 26.0f;
@@ -231,19 +237,18 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         cubeLineBuffer = bl.asFloatBuffer();
         cubeLineBuffer.put(CUBE_LINES);
         cubeLineBuffer.position(0);
-
-        // Stable pseudo-random depth per particle so the fluid occupies a
-        // volume instead of collapsing into a single flat sheet.
-        for (int i = 0; i < PARTICLES; i++) {
-            double h = Math.sin(i * 12.9898 + 78.233) * 43758.5453;
-            h = h - Math.floor(h);
-            particleZ[i] = (float) (h - 0.5) * 0.92f;
-        }
     }
 
     public void setGravity(float gx, float gy) {
         this.gravityX = gx;
         this.gravityY = gy;
+    }
+
+    /** Set the full 3-axis gravity used by the true-3D solver. */
+    public void setGravity3D(float gx, float gy, float gz) {
+        this.gravityX = gx;
+        this.gravityY = gy;
+        this.gravityZ = gz;
     }
 
     /** Queue a 2D ripple at a touch point given in screen pixels (top-left origin). */
@@ -261,6 +266,9 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         if (handle != 0) {
             FluidNative.nativeReset(handle);
         }
+        if (handle3D != 0) {
+            FluidNative.nativeReset3D(handle3D);
+        }
     }
 
     /** Switch container shape: 0 = rectangle (blue), 1 = heart (ruby). */
@@ -276,9 +284,10 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     public void setViewMode(int view) {
         viewMode = (view == VIEW_3D) ? VIEW_3D : VIEW_2D;
         if (viewMode == VIEW_3D) {
-            // Present a pleasant three-quarter view on entry.
-            yaw = 26.0f;
-            pitch = -16.0f;
+            // Present a pleasant three-quarter view on entry. A shallower
+            // pitch keeps the bottom (where liquid settles) more face-on.
+            yaw = 20.0f;
+            pitch = -10.0f;
         }
     }
 
@@ -299,6 +308,10 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         if (handle != 0) {
             FluidNative.nativeDestroy(handle);
             handle = 0;
+        }
+        if (handle3D != 0) {
+            FluidNative.nativeDestroy3D(handle3D);
+            handle3D = 0;
         }
         starSprite.release();
         int[] buffers = new int[]{vbo2D, vbo3D, vboCubeLines};
@@ -379,6 +392,9 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
                 FluidNative.nativeSetShape(handle, mode);
             }
         }
+        if (handle3D == 0) {
+            handle3D = FluidNative.nativeCreate3D(GRID_3D, PARTICLES);
+        }
         lastFrameNanos = 0;
     }
 
@@ -409,11 +425,30 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         }
         lastFrameNanos = now;
 
-        if (handle != 0) {
-            // Both modes now run the same FLIP solver, so they share the same
-            // gravity scale. The heart's old 1.0 was for a spring animation and
-            // would blow up the pressure solve.
-            final float forceScale = 0.18f;
+        final float forceScale = 0.18f;
+        if (viewMode == VIEW_3D) {
+            // True 3D: dedicated cube-grid solver with full 3-axis gravity.
+            // The flat 2D solver (rectangle + heart) is not stepped here, so
+            // its state stays frozen while the 3D view is active.
+            if (handle3D != 0) {
+                FluidNative.nativeStep3D(
+                        handle3D,
+                        gravityX * forceScale,
+                        gravityY * forceScale,
+                        gravityZ * forceScale,
+                        frameScale);
+                FluidNative.nativeGetParticles3D(handle3D, particleData3D);
+                // Surface height for the lucky star. The 3D grid is cubic, so
+                // map its y (0..GRID_3D) into the 2D GRID_Y scale the sprite uses.
+                float top = 0f;
+                for (int i = 0; i < PARTICLES; i++) {
+                    float y = particleData3D[i * 4 + 1] * (GRID_Y / (float) GRID_3D);
+                    if (y > top) top = y;
+                }
+                surfaceY += (top - surfaceY) * 0.12f;
+            }
+        } else if (handle != 0) {
+            // Flat 2D: unchanged rectangle/heart FLIP pipeline.
             FluidNative.nativeStep(
                     handle,
                     gravityX * forceScale,
@@ -515,15 +550,16 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     }
 
     private void draw3D(long now) {
-        // Map 2D solver positions into the unit cube: x/y normalised, z from
-        // the stable per-particle depth layer.
+        // Map true-3D solver positions into the unit cube. All three axes are
+        // real physics now: x/y/z come from the 3D FLIP solver, not a fake
+        // depth layer. The 4th component carries speed for shimmer.
         for (int i = 0; i < PARTICLES; i++) {
-            int s = i * 3;
+            int s = i * 4;
             int d = i * 4;
-            cubeParticleData[d] = particleData[s] / GRID_X - 0.5f;
-            cubeParticleData[d + 1] = particleData[s + 1] / GRID_Y - 0.5f;
-            cubeParticleData[d + 2] = particleZ[i];
-            cubeParticleData[d + 3] = particleData[s + 2];
+            cubeParticleData[d] = particleData3D[s] / GRID_3D - 0.5f;
+            cubeParticleData[d + 1] = particleData3D[s + 1] / GRID_3D - 0.5f;
+            cubeParticleData[d + 2] = particleData3D[s + 2] / GRID_3D - 0.5f;
+            cubeParticleData[d + 3] = particleData3D[s + 3];
         }
 
         float[] eye = {0.0f, 0.0f, 2.85f};
@@ -570,10 +606,10 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
 
         GLES20.glUseProgram(program3D);
         GLES20.glUniformMatrix4fv(uMVP3D, 1, false, mvp, 0);
-        GLES20.glUniform1f(uPointSize3D, pointSize * 0.85f);
+        GLES20.glUniform1f(uPointSize3D, pointSize * 1.5f);
         GLES20.glUniform1f(uTime3D, now / 1_000_000_000.0f);
         GLES20.glUniform1f(uMode3D, mode);
-        GLES20.glUniform1f(uAlpha3D, 0.55f);
+        GLES20.glUniform1f(uAlpha3D, 0.85f);
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE);
 
         cubeVertexBuffer.clear();

@@ -301,34 +301,46 @@ public class MainActivity extends Activity implements SensorEventListener {
             }
         } else if (event.sensor.getType() == Sensor.TYPE_GYROSCOPE) {
             // The accelerometer's specific force points opposite to gravity.
-            // Project gravity onto the screen plane (X/Y). Screen Y and the
-            // solver grid Y both point up, so -ay means gravity pulls down.
+            // Screen Y and the solver grid Y both point up, so -ay pulls down.
             float gx = -gravityReading[0] / GRAVITY_EARTH;
             float gy = -gravityReading[1] / GRAVITY_EARTH;
 
-            // When the phone lies flat, in-plane gravity is ~0. Fade towards
-            // "down" so the liquid still settles somewhere visible.
-            float planar = (float) Math.sqrt(gx * gx + gy * gy);
-            if (planar < 0.15f) {
-                float t = planar / 0.15f;
-                gx = gx * t;
-                gy = gy * t - (1f - t);
+            if (is3D) {
+                // True 3D: include the device Z axis so flipping the phone
+                // face-up / face-down drives the liquid along the cube's depth.
+                // Gyro inertia is kept small so orbiting the view does not
+                // also kick the fluid around.
+                float gz = -gravityReading[2] / GRAVITY_EARTH;
+                final float inertia = 0.03f;
+                gx += event.values[2] * inertia;         // roll about screen normal
+                gy -= event.values[0] * inertia * 0.5f;  // pitch
+                gz += event.values[1] * inertia * 0.5f;  // yaw -> depth slosh
+                float mag = (float) Math.sqrt(gx * gx + gy * gy + gz * gz);
+                if (mag > 1.5f) {
+                    float s = 1.5f / mag;
+                    gx *= s; gy *= s; gz *= s;
+                }
+                renderer.setGravity3D(gx, gy, gz);
+            } else {
+                // Flat 2D path (rectangle + heart) unchanged.
+                // When the phone lies flat, in-plane gravity is ~0. Fade
+                // towards "down" so the liquid still settles somewhere visible.
+                float planar = (float) Math.sqrt(gx * gx + gy * gy);
+                if (planar < 0.15f) {
+                    float t = planar / 0.15f;
+                    gx = gx * t;
+                    gy = gy * t - (1f - t);
+                }
+                final float gyroInertia = 0.10f;
+                gx += event.values[2] * gyroInertia;   // rotate about screen normal
+                gy -= event.values[0] * gyroInertia * 0.5f;
+                float mag = (float) Math.sqrt(gx * gx + gy * gy);
+                if (mag > 1.5f) {
+                    gx = gx / mag * 1.5f;
+                    gy = gy / mag * 1.5f;
+                }
+                renderer.setGravity(gx, gy);
             }
-
-            // Gyroscope adds dynamic inertia: flicking/rotating the phone
-            // sloshes the fluid sideways. In 3D mode this is reduced so that
-            // dragging the view does not also kick the fluid around.
-            final float gyroInertia = is3D ? 0.03f : 0.10f;
-            gx += event.values[2] * gyroInertia;   // rotate about screen normal
-            gy -= event.values[0] * gyroInertia * 0.5f;
-
-            float mag = (float) Math.sqrt(gx * gx + gy * gy);
-            if (mag > 1.5f) {
-                gx = gx / mag * 1.5f;
-                gy = gy / mag * 1.5f;
-            }
-
-            renderer.setGravity(gx, gy);
 
             roll = (float) Math.atan2(-gravityReading[0], gravityReading[1]);
 

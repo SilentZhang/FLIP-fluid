@@ -6,6 +6,7 @@ add_library(
         flipfluid
         SHARED
         flip_solver.cpp
+        flip_solver_3d.cpp
         jni_bridge.cpp
 )
 
