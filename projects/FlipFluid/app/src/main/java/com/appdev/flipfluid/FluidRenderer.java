@@ -123,10 +123,12 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "uniform mat4 uMVP;\n" +
             "varying vec3 vNormal;\n" +
             "varying float vFacing;\n" +
+            "varying vec2 vLocal;\n" +
             "void main() {\n" +
             "  gl_Position = uMVP * vec4(aPos, 1.0);\n" +
             "  vNormal = aNormal;\n" +
             "  vFacing = aNormal.z;\n" +
+            "  vLocal = aPos.xy;\n" +
             "}\n";
 
     private static final String STAR_FRAGMENT_SHADER =
@@ -134,6 +136,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "uniform float uTime;\n" +
             "varying vec3 vNormal;\n" +
             "varying float vFacing;\n" +
+            "varying vec2 vLocal;\n" +
             "void main() {\n" +
             "  vec3 N = normalize(vNormal);\n" +
             "  vec3 L = normalize(vec3(0.45, 0.75, 0.62));\n" +
@@ -147,6 +150,21 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "  vec3 col = gold * (0.85 + 0.45 * diff)\n" +
             "           + bright * spec * 1.0\n" +
             "           + bright * front * 0.22;\n" +
+            // A cute smiley face painted on the front (+Z) face only.
+            // vLocal is the star's own xy in [-1,1]. Two oval eyes and a
+            // curved smile, in a dark warm brown that reads on gold.
+            "  float faceAlpha = smoothstep(0.55, 0.85, vFacing);\n" +
+            "  vec2 e1 = (vLocal - vec2(-0.34, 0.16)) / vec2(0.16, 0.24);\n" +
+            "  vec2 e2 = (vLocal - vec2( 0.34, 0.16)) / vec2(0.16, 0.24);\n" +
+            "  float eye = 1.0 - smoothstep(0.85, 1.05, length(e1));\n" +
+            "  eye = max(eye, 1.0 - smoothstep(0.85, 1.05, length(e2)));\n" +
+            "  float my = vLocal.y + 0.34;\n" +
+            "  float mx = vLocal.x;\n" +
+            "  float arc = my + 1.05 * mx * mx;\n" +
+            "  float mouth = (1.0 - smoothstep(0.05, 0.11, abs(arc)))\n" +
+            "                * step(abs(mx), 0.42) * step(my, 0.02);\n" +
+            "  float ink = clamp(max(eye, mouth), 0.0, 1.0) * faceAlpha;\n" +
+            "  col = mix(col, vec3(0.20, 0.09, 0.02), ink);\n" +
             "  gl_FragColor = vec4(col * pulse, 1.0);\n" +
             "}\n";
 
@@ -480,11 +498,13 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         // inside the flow instead of a decal pasted in front of it.
         float worldY = surfaceY / GRID_Y - 0.5f - 0.22f
                 + (float) Math.sin(t * 1.6) * 0.02f;
-        float starScale = 0.20f;
+        float starScale = 0.05f;
         float[] baseMVP = mvp;
 
-        float spin = (float) Math.toDegrees(t * 0.55);
-        float tilt = -14.0f + (float) Math.sin(t * 0.7) * 5.0f;
+        // Gentle sway instead of a full spin: keeps the smiley facing the
+        // camera while still revealing the solid's thickness and lit sides.
+        float spin = 28.0f * (float) Math.sin(t * 0.6);
+        float tilt = -12.0f + (float) Math.sin(t * 0.7) * 6.0f;
         float[] ry = new float[16];
         float[] rx = new float[16];
         setIdentity(ry);
@@ -678,13 +698,9 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         }
 
         ArrayList<Float> v = new ArrayList<>();
-        // Front face (z = +depth), normal +Z.
-        for (int i = 0; i < points; i++) {
-            int j = (i + 1) % points;
-            pushStarVertex(v, 0f, 0f, depth, 0f, 0f, 1f);
-            pushStarVertex(v, ox[i], oy[i], depth, 0f, 0f, 1f);
-            pushStarVertex(v, ox[j], oy[j], depth, 0f, 0f, 1f);
-        }
+        // Depth test is off, so draw order decides visibility. Paint the
+        // BACK face first, then the sides, and the FRONT face LAST so the
+        // smiley painted on the front is never overpainted by the back.
         // Back face (z = -depth), normal -Z.
         for (int i = 0; i < points; i++) {
             int j = (i + 1) % points;
@@ -706,6 +722,13 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             pushStarVertex(v, ox[i], oy[i], depth, nx, ny, 0f);
             pushStarVertex(v, ox[j], oy[j], -depth, nx, ny, 0f);
             pushStarVertex(v, ox[i], oy[i], -depth, nx, ny, 0f);
+        }
+        // Front face (z = +depth), normal +Z — drawn LAST, carries the face.
+        for (int i = 0; i < points; i++) {
+            int j = (i + 1) % points;
+            pushStarVertex(v, 0f, 0f, depth, 0f, 0f, 1f);
+            pushStarVertex(v, ox[i], oy[i], depth, 0f, 0f, 1f);
+            pushStarVertex(v, ox[j], oy[j], depth, 0f, 0f, 1f);
         }
         float[] out = new float[v.size()];
         for (int i = 0; i < v.size(); i++) out[i] = v.get(i);
