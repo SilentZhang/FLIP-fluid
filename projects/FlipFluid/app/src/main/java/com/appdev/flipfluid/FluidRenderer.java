@@ -21,6 +21,12 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     public static final int GRID_X = 48;
     public static final int GRID_Y = 72;
     public static final int PARTICLES = 4200;
+    // Heart mode renders only a subset so individual gems are visible and the
+    // flow reads clearly; blue rectangle keeps the full dense fluid.
+    private static final int HEART_PARTICLES = 1500;
+    // Up to four simultaneous ripples in 2D.
+    private static final int MAX_RIPPLES = 4;
+    private static final long RIPPLE_LIFETIME_NS = 2_600_000_000L;
 
     public static final int VIEW_2D = 0;
     public static final int VIEW_3D = 1;
@@ -100,6 +106,40 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "  gl_FragColor = vec4(color, alpha * uAlpha);\n" +
             "}\n";
 
+    // Full-screen triangle; the fragment shader draws expanding ripple rings.
+    private static final String RIPPLE_VERTEX_SHADER =
+            "attribute vec2 aCorner;\n" +
+            "varying vec2 vUv;\n" +
+            "void main() {\n" +
+            "  vUv = aCorner * 0.5 + 0.5;\n" +
+            "  gl_Position = vec4(aCorner, 0.0, 1.0);\n" +
+            "}\n";
+
+    private static final String RIPPLE_FRAGMENT_SHADER =
+            "precision mediump float;\n" +
+            "varying vec2 vUv;\n" +
+            "uniform vec4 uRipples[4];\n" +   // xy = centre uv, z = age(0..1), w = active
+            "uniform float uAspect;\n" +
+            "void main() {\n" +
+            "  vec3 sum = vec3(0.0);\n" +
+            "  float alpha = 0.0;\n" +
+            "  for (int i = 0; i < 4; i++) {\n" +
+            "    vec4 r = uRipples[i];\n" +
+            "    if (r.w < 0.5) continue;\n" +
+            "    vec2 d = vUv - r.xy;\n" +
+            "    d.x *= uAspect;                       // correct for screen aspect\n" +
+            "    float dist = length(d);\n" +
+            "    float radius = r.z * 0.45;            // ring expands over life\n" +
+            "    float ring = 1.0 - smoothstep(0.0, 0.035, abs(dist - radius));\n" +
+            "    float fade = 1.0 - r.z;\n" +
+            "    float glow = ring * fade;\n" +
+            "    vec3 col = mix(vec3(0.20, 0.65, 1.0), vec3(0.75, 0.90, 1.0), ring);\n" +
+            "    sum += col * glow;\n" +
+            "    alpha += glow;\n" +
+            "  }\n" +
+            "  gl_FragColor = vec4(sum, clamp(alpha, 0.0, 1.0));\n" +
+            "}\n";
+
     private static final String CUBE_VERTEX_SHADER =
             "attribute vec3 aPos;\n" +
             "uniform mat4 uMVP;\n" +
@@ -116,6 +156,13 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     // 12 cube edges, 24 vertices, 3 floats each.
     private static final float[] CUBE_LINES = buildCubeLines();
 
+    // Overlapping full-screen triangle covering the whole viewport.
+    private static final float[] RIPPLE_TRIANGLE = {
+            -1.0f, -1.0f,
+             3.0f, -1.0f,
+            -1.0f,  3.0f
+    };
+
     private final float[] particleData = new float[PARTICLES * 3];
     private final float[] cubeParticleData = new float[PARTICLES * 4];
     private final float[] particleZ = new float[PARTICLES];
@@ -126,6 +173,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private int program2D = 0;
     private int program3D = 0;
     private int cubeProgram = 0;
+    private int rippleProgram = 0;
 
     // Self-contained billboard sprite for the classic invincibility star.
     private final StarSprite starSprite = new StarSprite();
@@ -137,10 +185,12 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private int uPointSize3D = -1, uTime3D = -1, uMode3D = -1, uAlpha3D = -1;
 
     private int aCubePos = -1, uCubeMVP = -1;
+    private int aRippleCorner = -1, uRipples = -1, uRippleAspect = -1;
 
     private int vbo2D = 0;
     private int vbo3D = 0;
     private int vboCubeLines = 0;
+    private int vboRipple = 0;
 
     private float surfaceY = 0.35f; // smoothed liquid surface in grid units
 
@@ -158,6 +208,12 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private long lastFrameNanos = 0;
 
     private final float[] mvp = new float[16];
+
+    // Ripple queue: each entry is {u, v, startTimeNs, active}. Stored on the
+    // GL thread via addRipple() and consumed by draw2D().
+    private final float[] ripples = new float[MAX_RIPPLES * 4];
+    private final float[] rippleUniform = new float[MAX_RIPPLES * 4];
+    private int nextRippleSlot = 0;
 
     public FluidRenderer() {
         ByteBuffer b2 = ByteBuffer.allocateDirect(particleData.length * 4);
@@ -186,6 +242,17 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     public void setGravity(float gx, float gy) {
         this.gravityX = gx;
         this.gravityY = gy;
+    }
+
+    /** Queue a 2D ripple at a touch point given in screen pixels (top-left origin). */
+    public void addRipple(float pixelX, float pixelY, int viewWidth, int viewHeight) {
+        if (viewWidth <= 0 || viewHeight <= 0) return;
+        int slot = nextRippleSlot % MAX_RIPPLES;
+        nextRippleSlot++;
+        ripples[slot * 4] = pixelX / viewWidth;             // u: 0..1 left to right
+        ripples[slot * 4 + 1] = 1.0f - pixelY / viewHeight;  // v: flip to GL bottom-up
+        ripples[slot * 4 + 2] = System.nanoTime();
+        ripples[slot * 4 + 3] = 1.0f;                        // active
     }
 
     public void reset() {
@@ -244,6 +311,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         program2D = createProgram(VERTEX_SHADER_2D, FRAGMENT_SHADER);
         program3D = createProgram(VERTEX_SHADER_3D, FRAGMENT_SHADER);
         cubeProgram = createProgram(CUBE_VERTEX_SHADER, CUBE_FRAGMENT_SHADER);
+        rippleProgram = createProgram(RIPPLE_VERTEX_SHADER, RIPPLE_FRAGMENT_SHADER);
         // A recreated EGL context invalidates the star's old program/VBO/texture
         // handles. Drop them so the sprite rebuilds against the current context
         // instead of drawing with stale (or aliased) object names.
@@ -269,15 +337,20 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         aCubePos = GLES20.glGetAttribLocation(cubeProgram, "aPos");
         uCubeMVP = GLES20.glGetUniformLocation(cubeProgram, "uMVP");
 
+        aRippleCorner = GLES20.glGetAttribLocation(rippleProgram, "aCorner");
+        uRipples = GLES20.glGetUniformLocation(rippleProgram, "uRipples[0]");
+        uRippleAspect = GLES20.glGetUniformLocation(rippleProgram, "uAspect");
+
         GLES20.glClearColor(0.03f, 0.04f, 0.09f, 1.0f);
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         GLES20.glEnable(GLES20.GL_BLEND);
 
-        int[] buffers = new int[3];
-        GLES20.glGenBuffers(3, buffers, 0);
+        int[] buffers = new int[4];
+        GLES20.glGenBuffers(4, buffers, 0);
         vbo2D = buffers[0];
         vbo3D = buffers[1];
         vboCubeLines = buffers[2];
+        vboRipple = buffers[3];
 
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo2D);
         GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, particleData.length * 4, null,
@@ -288,6 +361,13 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboCubeLines);
         GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, CUBE_LINES.length * 4,
                 cubeLineBuffer, GLES20.GL_STATIC_DRAW);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboRipple);
+        FloatBuffer rippleFb = ByteBuffer.allocateDirect(RIPPLE_TRIANGLE.length * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        rippleFb.put(RIPPLE_TRIANGLE);
+        rippleFb.position(0);
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, RIPPLE_TRIANGLE.length * 4,
+                rippleFb, GLES20.GL_STATIC_DRAW);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
 
         if (handle == 0) {
@@ -378,11 +458,54 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glEnableVertexAttribArray(aSpeed2D);
         GLES20.glVertexAttribPointer(aSpeed2D, 1, GLES20.GL_FLOAT, false, 12, 8);
 
-        GLES20.glDrawArrays(GLES20.GL_POINTS, 0, PARTICLES);
+        int drawCount = (mode == 1) ? HEART_PARTICLES : PARTICLES;
+        GLES20.glDrawArrays(GLES20.GL_POINTS, 0, drawCount);
 
         GLES20.glDisableVertexAttribArray(aPos2D);
         GLES20.glDisableVertexAttribArray(aSpeed2D);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+
+        drawRipples(now);
+    }
+
+    private void drawRipples(long now) {
+        // Expire finished ripples and pack the live ones into the uniform array
+        // as {u, v, age01, active}. Additive blending gives a soft glow.
+        boolean any = false;
+        for (int i = 0; i < MAX_RIPPLES; i++) {
+            int o = i * 4;
+            if (ripples[o + 3] < 0.5f) {
+                rippleUniform[o + 3] = 0.0f;
+                continue;
+            }
+            long age = now - (long) ripples[o + 2];
+            if (age < 0 || age >= RIPPLE_LIFETIME_NS) {
+                ripples[o + 3] = 0.0f;
+                rippleUniform[o + 3] = 0.0f;
+                continue;
+            }
+            rippleUniform[o] = ripples[o];
+            rippleUniform[o + 1] = ripples[o + 1];
+            rippleUniform[o + 2] = age / (float) RIPPLE_LIFETIME_NS;
+            rippleUniform[o + 3] = 1.0f;
+            any = true;
+        }
+        if (!any) return;
+
+        GLES20.glUseProgram(rippleProgram);
+        GLES20.glUniform4fv(uRipples, MAX_RIPPLES, rippleUniform, 0);
+        GLES20.glUniform1f(uRippleAspect, viewportAspect);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE); // additive glow
+
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboRipple);
+        GLES20.glEnableVertexAttribArray(aRippleCorner);
+        GLES20.glVertexAttribPointer(aRippleCorner, 2, GLES20.GL_FLOAT, false, 8, 0);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3);
+        GLES20.glDisableVertexAttribArray(aRippleCorner);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+
+        // Restore the normal blend state for the next frame.
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
     }
 
     private void draw3D(long now) {

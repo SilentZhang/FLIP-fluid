@@ -142,27 +142,31 @@ void FlipSolver::reset() {
         heartScales(m_nx, m_ny, m_aspect, scaleX, scaleY);
         const float spanX = scaleX * 1.3f; // heart x reaches ~1.15 in normalised space
         const float spanY = scaleY * 1.4f; // heart y reaches ~1.3 downward
+        // Mirror sampling: each accepted point is placed twice, at +dx and
+        // -dx about the centre, so the particle cloud — including its drift
+        // animation (mirrored phase) — is perfectly left/right symmetric. This
+        // guarantees level lobes regardless of the random seed.
         std::size_t index = 0;
+        auto place = [&](float px, float py, float phase) {
+            Particle& p = m_particles[index++];
+            p.x = px; p.y = py;
+            p.vx = 0.0f; p.vy = 0.0f;
+            p.hx = px; p.hy = py;
+            p.phase = phase;
+        };
         int guard = 0;
-        while (index < m_particles.size() && guard < 400000) {
+        while (index + 1 < m_particles.size() && guard < 400000) {
             ++guard;
-            const float x = cx + (rand01() * 2.0f - 1.0f) * spanX;
+            const float dx = (rand01() * 2.0f - 1.0f) * spanX;
             const float y = cy + (rand01() * 2.0f - 1.0f) * spanY;
-            if (!insideDomain(x, y)) continue;
-            Particle& p = m_particles[index++];
-            p.x = x; p.y = y;
-            p.vx = 0.0f; p.vy = 0.0f;
-            p.hx = x; p.hy = y;                 // anchor for the calm drift
-            p.phase = rand01() * 6.2831853f;   // distinct animation phase
+            if (!insideDomain(cx + dx, y)) continue;
+            const float phase = rand01() * 6.2831853f;
+            place(cx + dx, y, phase);
+            place(cx - dx, y, phase);
         }
-        // Fallback for any not placed (should be rare): centre of the heart.
+        // Fallback for any leftover slot: centre of the heart.
         while (index < m_particles.size()) {
-            Particle& p = m_particles[index++];
-            p.x = cx + (rand01() * 2.0f - 1.0f) * 2.0f;
-            p.y = cy + (rand01() * 2.0f - 1.0f) * 2.0f;
-            p.vx = 0.0f; p.vy = 0.0f;
-            p.hx = p.x; p.hy = p.y;
-            p.phase = rand01() * 6.2831853f;
+            place(cx, cy, rand01() * 6.2831853f);
         }
     } else {
         // Dam-break style initial block in the lower-left area.
@@ -547,23 +551,20 @@ void FlipSolver::stepHeart(float dt) {
     // position, with a slow collective swirl and a small personal drift so it
     // shimmers and flows without ever collapsing or clumping.
     m_heartTime += dt * 0.016f;
-    const float cx = static_cast<float>(m_nx) * 0.5f;
-    const float cy = static_cast<float>(m_ny) * 0.5f + 1.0f;
 
     const float spring = 0.020f;   // pull back toward home position
     const float damping = 0.88f;   // strong damping => calm, no oscillation
-    const float swirl = 0.0025f;   // slow rotation around the heart centre
-    const float drift = 0.006f;    // gentle per-particle wander
+    const float drift = 0.013f;    // per-particle wander (visible but calm)
 
+    // No collective swirl: a rotation field biases the whole cloud sideways
+    // and tilts the heart (left/right lobes at different heights). Each gem
+    // instead wanders around its own home with a phase-locked drift, which is
+    // statistically symmetric and keeps the two lobes perfectly level.
     for (Particle& pt : m_particles) {
-        // Velocity target: spring home + tangential swirl about the centre +
-        // a slow per-particle wander driven by its own phase.
-        const float dx = pt.x - cx;
-        const float dy = pt.y - cy;
-        float targetVx = (pt.hx - pt.x) * spring - dy * swirl;
-        float targetVy = (pt.hy - pt.y) * spring + dx * swirl;
-        targetVx += std::sin(m_heartTime * 1.3f + pt.phase) * drift;
-        targetVy += std::cos(m_heartTime * 1.1f + pt.phase * 1.7f) * drift;
+        float targetVx = (pt.hx - pt.x) * spring;
+        float targetVy = (pt.hy - pt.y) * spring;
+        targetVx += std::sin(m_heartTime * 1.6f + pt.phase) * drift;
+        targetVy += std::cos(m_heartTime * 1.3f + pt.phase * 1.7f) * drift;
 
         // Approach the target smoothly; damping kills any leftover energy so
         // neighbouring particles never snap together then spring apart.

@@ -122,8 +122,8 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         setContentView(root);
 
-        // Drag the cube to orbit in 3D. In 2D the touch is ignored so the
-        // accelerometer-only interaction stays unchanged.
+        // 3D drag orbits the cube. In 2D the ripple is handled by
+        // dispatchTouchEvent above, so ignore touches here.
         surfaceView.setOnTouchListener((v, event) -> {
             if (!is3D) return false;
             switch (event.getAction()) {
@@ -192,6 +192,19 @@ public class MainActivity extends Activity implements SensorEventListener {
             renderer.setShape(0);
         }
         updateStatus(true);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        // Intercept taps in the flat 2D view to spawn a ripple. Doing this at
+        // the Activity level guarantees the event is seen regardless of which
+        // child view the touch dispatcher targets. The event is still passed
+        // on so buttons keep working.
+        if (!is3D && event.getAction() == android.view.MotionEvent.ACTION_DOWN) {
+            renderer.addRipple(event.getX(), event.getY(),
+                    surfaceView.getWidth(), surfaceView.getHeight());
+        }
+        return super.dispatchTouchEvent(event);
     }
 
     @Override
