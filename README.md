@@ -86,8 +86,10 @@ adb install D:\AppDEV\projects\FlipFluid\app\build\outputs\apk\debug\app-debug.a
 - **重力/陀螺仪**：`MainActivity` 用 `TYPE_ACCELEROMETER` 直接给出屏幕平面内的重力
   方向（稳定、不漂移），`TYPE_GYROSCOPE` 的角速度叠加甩动惯性力：晃动/旋转手机时
   液体会被甩向一侧。重力矢量经 JNI 传给 C++ 求解器。
-- **渲染**：OpenGL ES 2.0 把粒子画成带速度渐变的圆点，通过 VBO
-  (`glGenBuffers`/`glBufferData`) 上传顶点数据。
+- **渲染**：OpenGL ES 2.0 通过 VBO (`glGenBuffers`/`glBufferData`) 上传顶点数据，
+  把粒子画成"蓝色宝石星光"：每个粒子有明亮白色高光核 + 四角星芒 + 青蓝宝石色，
+  并沿连续的空间相位场随时间流动闪烁（`uTime` uniform），高速粒子泛白。
+  着色器在 `FluidRenderer.java` 的 `VERTEX_SHADER` / `FRAGMENT_SHADER`。
 
 ## 已修复的问题（小米 14 / 澎湃 OS 4 / Android 17）
 
@@ -111,6 +113,10 @@ adb install D:\AppDEV\projects\FlipFluid\app\build\outputs\apk\debug\app-debug.a
    （`relaxParticles()`）：统计每格粒子数，把过密格子的粒子推向较空的邻居，
    维持约 4 个/格；配合膨胀撑起静水水位、速度上限 6 格/帧、阻尼 0.99，
    以及降低陀螺仪惯性系数。现在水位稳定在约屏幕 45%，长时间不增长也不塌缩。
+8. **重置按钮被导航条遮挡**：关闭 `windowFullscreen`，在 `MainActivity` 中监听
+   `WindowInsets`，把状态文字和按钮移入安全区，画布仍全屏铺满。
+9. **粒子外观单调**：着色器改为宝石星光效果（白色高光核 + 四角星芒 + 青蓝紫渐变
+   + 随时间流动闪烁），物理求解不变。
 
 ## 可调参数
 

@@ -22,26 +22,52 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "attribute float aSpeed;\n" +
             "uniform vec2 uDomain;\n" +
             "uniform float uPointSize;\n" +
+            "uniform float uTime;\n" +
             "varying float vSpeed;\n" +
+            "varying float vPhase;\n" +
+            "varying float vTwinkle;\n" +
             "void main() {\n" +
             "  vec2 ndc = (aPos / uDomain) * 2.0 - 1.0;\n" +
             "  gl_Position = vec4(ndc, 0.0, 1.0);\n" +
-            "  gl_PointSize = uPointSize;\n" +
+            // Continuous spatial phase: neighbouring particles twinkle in
+            // sequence, so light waves flow through the liquid instead of
+            // turning into random per-frame noise.
+            "  vPhase = dot(aPos, vec2(0.30, 0.18));\n" +
+            "  vTwinkle = 0.78 + 0.22 * sin(uTime * 2.6 + vPhase);\n" +
+            "  gl_PointSize = uPointSize * (0.9 + 0.25 * vTwinkle);\n" +
             "  vSpeed = aSpeed;\n" +
             "}\n";
 
     private static final String FRAGMENT_SHADER =
             "precision mediump float;\n" +
+            "uniform float uTime;\n" +
             "varying float vSpeed;\n" +
+            "varying float vPhase;\n" +
+            "varying float vTwinkle;\n" +
             "void main() {\n" +
-            "  vec2 c = gl_PointCoord - vec2(0.5);\n" +
-            "  float d = length(c);\n" +
-            "  if (d > 0.5) discard;\n" +
-            "  float alpha = 1.0 - smoothstep(0.30, 0.5, d);\n" +
-            "  vec3 calm = vec3(0.10, 0.50, 0.95);\n" +
-            "  vec3 fast = vec3(0.70, 0.95, 1.00);\n" +
-            "  vec3 color = mix(calm, fast, clamp(vSpeed * 0.30, 0.0, 1.0));\n" +
-            "  gl_FragColor = vec4(color, alpha * 0.9);\n" +
+            "  vec2 p = gl_PointCoord - vec2(0.5);\n" +
+            "  float r = length(p);\n" +
+            "  if (r > 0.5) discard;\n" +
+            // Crystal body, bright specular core and a four-point star flare.
+            "  float body = 1.0 - smoothstep(0.12, 0.46, r);\n" +
+            "  float spec = 1.0 - smoothstep(0.0, 0.14, r);\n" +
+            "  float sx = abs(p.x);\n" +
+            "  float sy = abs(p.y);\n" +
+            "  float beamX = (1.0 - smoothstep(0.0, 0.05, sy)) * (1.0 - smoothstep(0.10, 0.5, sx));\n" +
+            "  float beamY = (1.0 - smoothstep(0.0, 0.05, sx)) * (1.0 - smoothstep(0.10, 0.5, sy));\n" +
+            "  float spark = max(beamX, beamY);\n" +
+            // Blue gem base with cyan/violet shimmer; fast particles glow white.
+            "  vec3 blue = vec3(0.16, 0.55, 1.00);\n" +
+            "  vec3 cyan = vec3(0.35, 0.90, 1.00);\n" +
+            "  vec3 violet = vec3(0.70, 0.45, 1.00);\n" +
+            "  float hue = 0.5 + 0.5 * sin(vPhase + uTime * 0.8);\n" +
+            "  vec3 gem = mix(blue, cyan, hue);\n" +
+            "  gem = mix(gem, violet, pow(hue, 6.0) * 0.5);\n" +
+            "  gem = mix(gem, vec3(1.00, 1.00, 1.00), clamp(vSpeed * 0.22, 0.0, 0.7));\n" +
+            "  float energy = (0.45 + body * 0.55 + spark * 0.9) * vTwinkle;\n" +
+            "  vec3 color = gem * energy + vec3(1.0) * spec * vTwinkle * 1.2;\n" +
+            "  float alpha = clamp(body * 0.85 + spark * 0.9 + spec, 0.0, 1.0);\n" +
+            "  gl_FragColor = vec4(color, alpha);\n" +
             "}\n";
 
     private final float[] particleData = new float[PARTICLES * 3];
@@ -52,6 +78,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private int aSpeed = -1;
     private int uDomain = -1;
     private int uPointSize = -1;
+    private int uTime = -1;
     private int vbo = 0;
 
     private long handle = 0;
@@ -96,6 +123,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         aSpeed = GLES20.glGetAttribLocation(program, "aSpeed");
         uDomain = GLES20.glGetUniformLocation(program, "uDomain");
         uPointSize = GLES20.glGetUniformLocation(program, "uPointSize");
+        uTime = GLES20.glGetUniformLocation(program, "uTime");
 
         GLES20.glClearColor(0.03f, 0.04f, 0.09f, 1.0f);
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
@@ -155,6 +183,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glUseProgram(program);
         GLES20.glUniform2f(uDomain, GRID_X, GRID_Y);
         GLES20.glUniform1f(uPointSize, pointSize);
+        GLES20.glUniform1f(uTime, now / 1_000_000_000.0f);
 
         // Upload this frame's particle data into the VBO (3 floats per
         // particle: x, y, speed), then point attributes at VBO byte offsets.
