@@ -38,6 +38,12 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private static final float SAND_NECK_HALF_H = 1.6f;
     private static final float SAND_MARGIN_Y = 10.0f;
     private static final float SAND_WIDTH_RATIO = 0.36f;
+    // Heart outline: traced from the same implicit curve the solver uses.
+    // Ribbon widths are in NORMALISED heart units (1 unit = 0.40 * screenWidth
+    // pixels on both axes), so the rim has uniform thickness on screen.
+    private static final int HEART_EDGE_SEGMENTS = 200;
+    private static final float HEART_EDGE_CORE_HALF = 0.010f;
+    private static final float HEART_EDGE_GLOW_HALF = 0.040f;
     // Up to four simultaneous ripples in 2D.
     private static final int MAX_RIPPLES = 4;
     private static final long RIPPLE_LIFETIME_NS = 2_600_000_000L;
@@ -276,6 +282,10 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     private int vboCubePlanes = 0;
     private int vboGlass = 0;
     private int vboFrame = 0;
+    private int vboHeartEdge = 0;
+    // Heart outline is rebuilt whenever aspect changes; count of strip vertices.
+    private int heartEdgeVertexCount = 0;
+    private final java.nio.FloatBuffer heartEdgeBuffer;
 
     private float surfaceY = 0.35f; // smoothed liquid surface in grid units
 
@@ -322,6 +332,12 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         frameBuffer = bf.asFloatBuffer();
         frameBuffer.put(HOURGLASS_FRAME);
         frameBuffer.position(0);
+
+        // Two heart ribbons (glow + core), each (SEGMENTS+1)*2 strip vertices.
+        heartEdgeVertexCount = (HEART_EDGE_SEGMENTS + 1) * 2;
+        ByteBuffer bh = ByteBuffer.allocateDirect(heartEdgeVertexCount * 2 * 2 * 4);
+        bh.order(ByteOrder.nativeOrder());
+        heartEdgeBuffer = bh.asFloatBuffer();
 
         ByteBuffer bl = ByteBuffer.allocateDirect(CUBE_LINES.length * 4);
         bl.order(ByteOrder.nativeOrder());
@@ -412,8 +428,8 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         }
         starSprite.release();
         int[] buffers = new int[]{vbo2D, vbo3D, vboCubeLines, vboRipple,
-                vboCubePlanes, vboGlass, vboFrame};
-        GLES20.glDeleteBuffers(7, buffers, 0);
+                vboCubePlanes, vboGlass, vboFrame, vboHeartEdge};
+        GLES20.glDeleteBuffers(8, buffers, 0);
         vbo2D = 0;
         vbo3D = 0;
         vboCubeLines = 0;
@@ -421,6 +437,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         vboCubePlanes = 0;
         vboGlass = 0;
         vboFrame = 0;
+        vboHeartEdge = 0;
     }
 
     @Override
@@ -472,8 +489,8 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         GLES20.glEnable(GLES20.GL_BLEND);
 
-        int[] buffers = new int[7];
-        GLES20.glGenBuffers(7, buffers, 0);
+        int[] buffers = new int[8];
+        GLES20.glGenBuffers(8, buffers, 0);
         vbo2D = buffers[0];
         vbo3D = buffers[1];
         vboCubeLines = buffers[2];
@@ -481,6 +498,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         vboCubePlanes = buffers[4];
         vboGlass = buffers[5];
         vboFrame = buffers[6];
+        vboHeartEdge = buffers[7];
 
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo2D);
         GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, particleData.length * 4, null,
@@ -508,6 +526,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, HOURGLASS_FRAME.length * 4,
                 frameBuffer, GLES20.GL_STATIC_DRAW);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+        updateHeartEdge(screenAspect);
 
         if (handle == 0) {
             handle = FluidNative.nativeCreate(GRID_X, GRID_Y, PARTICLES);
@@ -529,6 +548,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         if (height > 0) {
             screenAspect = (float) width / (float) height;
             viewportAspect = screenAspect;
+            updateHeartEdge(screenAspect);
             if (handle != 0) {
                 FluidNative.nativeSetAspect(handle, screenAspect);
                 if (mode != 0) {
@@ -624,6 +644,28 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
     }
 
+    /** Soft ruby glow plus a bright inner rim hugging the heart boundary. */
+    private void drawHeartEdge() {
+        if (vboHeartEdge == 0 || heartEdgeVertexCount == 0) return;
+        GLES20.glUseProgram(glassProgram);
+        GLES20.glUniform2f(uGlassDomain, GRID_X, GRID_Y);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboHeartEdge);
+        GLES20.glEnableVertexAttribArray(aGlassPos);
+        GLES20.glVertexAttribPointer(aGlassPos, 2, GLES20.GL_FLOAT, false, 8, 0);
+
+        // Wide, low-alpha glow behind.
+        GLES20.glUniform4f(uGlassColor, 1.0f, 0.28f, 0.42f, 0.30f);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, heartEdgeVertexCount);
+        // Thin bright rim on top.
+        GLES20.glUniform4f(uGlassColor, 1.0f, 0.72f, 0.80f, 0.95f);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, heartEdgeVertexCount,
+                heartEdgeVertexCount);
+
+        GLES20.glDisableVertexAttribArray(aGlassPos);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+    }
+
     private void draw2D(long now) {
         if (mode == 2) drawGlassOutline();
         GLES20.glUseProgram(program2D);
@@ -654,6 +696,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         GLES20.glDisableVertexAttribArray(aSpeed2D);
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
 
+        if (mode == 1) drawHeartEdge();
         drawRipples(now);
     }
 
@@ -932,6 +975,80 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         float[] out = new float[v.size()];
         for (int i = 0; i < out.length; i++) out[i] = v.get(i);
         return out;
+    }
+
+    /** Implicit heart field in normalised space: (x^2+y^2-1)^3 - x^2 y^3. */
+    private static float heartFieldNorm(float x, float y) {
+        final float r2 = x * x + y * y - 1.0f;
+        return r2 * r2 * r2 - x * x * y * y * y;
+    }
+
+    /**
+     * Build one heart-edge ribbon as a TRIANGLE_STRIP, in grid (x,y) coords.
+     * The boundary is traced by polar bisection on the solver's implicit curve,
+     * then offset along its normal in NORMALISED space so the rim stays an even
+     * width on screen, and finally mapped into the grid with the same transform
+     * the solver uses (heartScales / heartToNorm) so it hugs the fluid exactly.
+     */
+    private static float[] buildHeartRibbon(float aspect, float halfThickness) {
+        final int n = HEART_EDGE_SEGMENTS;
+        final float[] centre = new float[n * 2];
+        for (int i = 0; i < n; i++) {
+            final double theta = 2.0 * Math.PI * i / n;
+            final float dx = (float) Math.cos(theta);
+            final float dy = (float) Math.sin(theta);
+            float lo = 0.0f, hi = 2.5f;
+            for (int k = 0; k < 40; k++) {
+                final float mid = (lo + hi) * 0.5f;
+                if (heartFieldNorm(dx * mid, dy * mid) < 0.0f) lo = mid;
+                else hi = mid;
+            }
+            final float r = (lo + hi) * 0.5f;
+            centre[i * 2] = dx * r;
+            centre[i * 2 + 1] = dy * r;
+        }
+
+        final float scaleX = GRID_X * 0.40f;
+        final float scaleY = scaleX * aspect * (GRID_Y / (float) GRID_X);
+        final float cx = GRID_X * 0.5f;
+        final float cy = GRID_Y * 0.5f + 1.0f;
+
+        final float[] out = new float[(n + 1) * 2 * 2];
+        for (int i = 0; i <= n; i++) {
+            final int idx = i % n;
+            final float px = centre[idx * 2];
+            final float py = centre[idx * 2 + 1];
+            final int prev = ((idx - 1 + n) % n) * 2;
+            final int next = ((idx + 1) % n) * 2;
+            float tx = centre[next] - centre[prev];
+            float ty = centre[next + 1] - centre[prev + 1];
+            final float tl = (float) Math.sqrt(tx * tx + ty * ty);
+            if (tl > 1e-6f) { tx /= tl; ty /= tl; }
+            else { tx = 0.0f; ty = 1.0f; }
+            final float nx = -ty, ny = tx;
+            final int o = i * 4;
+            out[o]     = cx + (px - nx * halfThickness) * scaleX;
+            out[o + 1] = cy + (py - ny * halfThickness) * scaleY;
+            out[o + 2] = cx + (px + nx * halfThickness) * scaleX;
+            out[o + 3] = cy + (py + ny * halfThickness) * scaleY;
+        }
+        return out;
+    }
+
+    /** Rebuild the two heart-edge ribbons for the current viewport aspect. */
+    private void updateHeartEdge(float aspect) {
+        if (vboHeartEdge == 0 || aspect <= 0.0f) return;
+        final float[] glow = buildHeartRibbon(aspect, HEART_EDGE_GLOW_HALF);
+        final float[] core = buildHeartRibbon(aspect, HEART_EDGE_CORE_HALF);
+        heartEdgeBuffer.clear();
+        heartEdgeBuffer.put(glow);
+        heartEdgeBuffer.put(core);
+        heartEdgeBuffer.position(0);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vboHeartEdge);
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER,
+                heartEdgeVertexCount * 2 * 2 * 4, heartEdgeBuffer,
+                GLES20.GL_STATIC_DRAW);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
     }
 
     private static void setIdentity(float[] m) {
