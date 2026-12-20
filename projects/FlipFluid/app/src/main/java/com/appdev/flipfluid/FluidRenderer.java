@@ -50,22 +50,22 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
             "  if (r > 0.5) discard;\n" +
             // Crystal body, bright specular core and a four-point star flare.
             "  float body = 1.0 - smoothstep(0.12, 0.46, r);\n" +
-            "  float spec = 1.0 - smoothstep(0.0, 0.14, r);\n" +
+            "  float spec = 1.0 - smoothstep(0.0, 0.10, r);\n" +
             "  float sx = abs(p.x);\n" +
             "  float sy = abs(p.y);\n" +
             "  float beamX = (1.0 - smoothstep(0.0, 0.05, sy)) * (1.0 - smoothstep(0.10, 0.5, sx));\n" +
             "  float beamY = (1.0 - smoothstep(0.0, 0.05, sx)) * (1.0 - smoothstep(0.10, 0.5, sy));\n" +
             "  float spark = max(beamX, beamY);\n" +
-            // Blue gem base with cyan/violet shimmer; fast particles glow white.
-            "  vec3 blue = vec3(0.16, 0.55, 1.00);\n" +
-            "  vec3 cyan = vec3(0.35, 0.90, 1.00);\n" +
-            "  vec3 violet = vec3(0.70, 0.45, 1.00);\n" +
+            // Saturated blue gem base; cyan/violet only as a subtle shimmer.
+            "  vec3 blue = vec3(0.05, 0.32, 1.00);\n" +
+            "  vec3 cyan = vec3(0.10, 0.62, 1.00);\n" +
+            "  vec3 violet = vec3(0.45, 0.20, 1.00);\n" +
             "  float hue = 0.5 + 0.5 * sin(vPhase + uTime * 0.8);\n" +
-            "  vec3 gem = mix(blue, cyan, hue);\n" +
-            "  gem = mix(gem, violet, pow(hue, 6.0) * 0.5);\n" +
-            "  gem = mix(gem, vec3(1.00, 1.00, 1.00), clamp(vSpeed * 0.22, 0.0, 0.7));\n" +
-            "  float energy = (0.45 + body * 0.55 + spark * 0.9) * vTwinkle;\n" +
-            "  vec3 color = gem * energy + vec3(1.0) * spec * vTwinkle * 1.2;\n" +
+            "  vec3 gem = mix(blue, cyan, hue * 0.55);\n" +
+            "  gem = mix(gem, violet, pow(hue, 6.0) * 0.22);\n" +
+            "  gem = mix(gem, vec3(0.75, 0.92, 1.00), clamp(vSpeed * 0.15, 0.0, 0.5));\n" +
+            "  float energy = (0.30 + body * 0.55 + spark * 0.85) * vTwinkle;\n" +
+            "  vec3 color = gem * energy + vec3(0.80, 0.90, 1.0) * spec * vTwinkle * 0.55;\n" +
             "  float alpha = clamp(body * 0.85 + spark * 0.9 + spec, 0.0, 1.0);\n" +
             "  gl_FragColor = vec4(color, alpha);\n" +
             "}\n";
