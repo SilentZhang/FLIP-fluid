@@ -37,14 +37,38 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install SDK platform, build-tools, NDK and CMake
-        # Versions match the local toolchain: compileSdk 36, NDK r26 (needed
-        # for the 16KB page-size linker flags), CMake 3.22.1 from build.gradle.
+      # NOTE: do NOT use android-actions/setup-android@v3 here. It runs the
+      # long-deprecated `sdkmanager tools` package, which Google removed from
+      # the SDK repository, so that step fails on current ubuntu runners with
+      # "Failed to find package 'tools'". ubuntu-latest already ships the
+      # Android SDK and cmdline-tools, so we locate sdkmanager directly and
+      # install only the exact components we need.
+      - name: Install Android SDK platform, build-tools, NDK and CMake
+        shell: bash
         run: |
-          sdkmanager --install \
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMGR=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager"; do
+            if [ -x "$candidate" ]; then SDKMGR="$candidate"; break; fi
+          done
+          if [ -z "$SDKMGR" ]; then
+            SDKMGR=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | head -n1)
+          fi
+          if [ -z "$SDKMGR" ] || [ ! -x "$SDKMGR" ]; then
+            echo "::error::sdkmanager not found under $SDK_ROOT"
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMGR"
+          export PATH="$(dirname "$SDKMGR"):$PATH"
+
+          # Accept any outstanding licenses (the runner normally has them).
+          yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+
+          # Versions match the local toolchain: compileSdk 36, NDK r26 (needed
+          # for the 16KB page-size linker flags), CMake 3.22.1 from build.gradle.
+          "$SDKMGR" --install \
             "platforms;android-36" \
             "build-tools;36.0.0" \
             "ndk;26.1.10909125" \
