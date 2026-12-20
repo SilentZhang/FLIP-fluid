@@ -48,6 +48,7 @@ private:
     std::vector<float> m_p;       // pressure at cell centres : nx * ny
     std::vector<float> m_div;     // divergence at cell centres : nx * ny
     std::vector<unsigned char> m_fluid; // 1 where a cell contains fluid : nx * ny
+    std::vector<int> m_count;     // particles per cell, for density relaxation : nx * ny
 
     int uIdx(int i, int j) const { return j * (m_nx + 1) + i; }
     int vIdx(int i, int j) const { return j * m_nx + i; }
@@ -60,6 +61,7 @@ private:
     void project(int iterations);
     void gridToParticles(float flipRatio);
     void advect(float dt);
+    void relaxParticles();
 };
 
 #endif // FLIPFLUID_FLIP_SOLVER_H

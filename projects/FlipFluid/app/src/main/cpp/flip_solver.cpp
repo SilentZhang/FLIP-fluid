@@ -16,7 +16,7 @@ FlipSolver::FlipSolver(int nx, int ny, int particleCount)
     : m_nx(nx),
       m_ny(ny),
       m_h(1.0f),
-      m_flipRatio(0.95f),
+      m_flipRatio(0.82f),
       m_particles(static_cast<std::size_t>(particleCount)),
       m_u(static_cast<std::size_t>((nx + 1) * ny), 0.0f),
       m_v(static_cast<std::size_t>(nx * (ny + 1)), 0.0f),
@@ -26,7 +26,8 @@ FlipSolver::FlipSolver(int nx, int ny, int particleCount)
       m_vw(static_cast<std::size_t>(nx * (ny + 1)), 0.0f),
       m_p(static_cast<std::size_t>(nx * ny), 0.0f),
       m_div(static_cast<std::size_t>(nx * ny), 0.0f),
-      m_fluid(static_cast<std::size_t>(nx * ny), 0) {
+      m_fluid(static_cast<std::size_t>(nx * ny), 0),
+      m_count(static_cast<std::size_t>(nx * ny), 0) {
     reset();
 }
 
@@ -84,8 +85,9 @@ void FlipSolver::markFluidCells() {
         m_fluid[pIdx(i, j)] = 1;
     }
     // One dilation pass closes holes between sparsely populated cells so the
-    // pressure region stays connected; otherwise isolated cells break the
-    // free-surface solve and the water never settles into a flat pool.
+    // pressure region stays connected and can support a hydrostatic column.
+    // Volume growth under shaking is handled separately by relaxParticles(),
+    // which keeps particle density bounded instead of inflating indefinitely.
     std::vector<unsigned char> dilated = m_fluid;
     for (int j = 0; j < m_ny; ++j) {
         for (int i = 0; i < m_nx; ++i) {
@@ -324,11 +326,74 @@ void FlipSolver::gridToParticles(float flipRatio) {
     }
 }
 
+void FlipSolver::relaxParticles() {
+    // Keep particle density near a target so the fluid occupies a stable
+    // volume: shaking scatters particles (they looked "more numerous" as the
+    // pool spread across the screen) and settling packed them into 2 rows.
+    // A position-based density relaxation pushes particles in over-full cells
+    // toward the emptiest neighbour, holding ~3 particles/cell => ~2/5 screen.
+    const int target = 4;
+    std::fill(m_count.begin(), m_count.end(), 0);
+    for (const Particle& pt : m_particles) {
+        int i = static_cast<int>(std::floor(pt.x));
+        int j = static_cast<int>(std::floor(pt.y));
+        i = std::max(0, std::min(m_nx - 1, i));
+        j = std::max(0, std::min(m_ny - 1, j));
+        ++m_count[pIdx(i, j)];
+    }
+
+    const float maxShift = 0.50f;
+    for (Particle& pt : m_particles) {
+        int i = static_cast<int>(std::floor(pt.x));
+        int j = static_cast<int>(std::floor(pt.y));
+        i = std::max(0, std::min(m_nx - 1, i));
+        j = std::max(0, std::min(m_ny - 1, j));
+        const int here = pIdx(i, j);
+        const int excess = m_count[here] - target;
+        if (excess <= 0) continue;
+
+        // Find the least crowded of the 8 neighbours.
+        int bestI = i, bestJ = j;
+        int bestCount = m_count[here];
+        for (int dj = -1; dj <= 1; ++dj) {
+            for (int di = -1; di <= 1; ++di) {
+                if (di == 0 && dj == 0) continue;
+                const int ni = i + di, nj = j + dj;
+                if (ni < 0 || ni >= m_nx || nj < 0 || nj >= m_ny) continue;
+                const int nc = m_count[pIdx(ni, nj)];
+                if (nc < bestCount) {
+                    bestCount = nc;
+                    bestI = ni;
+                    bestJ = nj;
+                }
+            }
+        }
+        if (bestI == i && bestJ == j) continue;
+
+        const float dirX = static_cast<float>(bestI - i);
+        const float dirY = static_cast<float>(bestJ - j);
+        const float len = std::sqrt(dirX * dirX + dirY * dirY);
+        const float shift = std::min(maxShift, 0.12f * static_cast<float>(excess));
+        pt.x += (dirX / len) * shift;
+        pt.y += (dirY / len) * shift;
+        pt.x = std::max(0.5f, std::min(static_cast<float>(m_nx) - 0.5f, pt.x));
+        pt.y = std::max(0.5f, std::min(static_cast<float>(m_ny) - 0.5f, pt.y));
+    }
+}
+
 void FlipSolver::advect(float dt) {
     const float radius = 0.5f;
+    const float maxSpeed = 6.0f;
     for (Particle& pt : m_particles) {
-        pt.vx *= 0.999f;
-        pt.vy *= 0.999f;
+        pt.vx *= 0.99f;
+        pt.vy *= 0.99f;
+
+        const float speed = std::sqrt(pt.vx * pt.vx + pt.vy * pt.vy);
+        if (speed > maxSpeed) {
+            const float s = maxSpeed / speed;
+            pt.vx *= s;
+            pt.vy *= s;
+        }
 
         pt.x += pt.vx * dt;
         pt.y += pt.vy * dt;
@@ -358,6 +423,7 @@ void FlipSolver::step(float gx, float gy, float dt) {
     project(60);
     gridToParticles(m_flipRatio);
     advect(dt);
+    for (int k = 0; k < 3; ++k) relaxParticles();
 }
 
 void FlipSolver::writeParticles(float* out) const {

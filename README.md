@@ -105,13 +105,20 @@ adb install D:\AppDEV\projects\FlipFluid\app\build\outputs\apk\debug\app-debug.a
    - 重力只施加在邻接流体的面上；
    - 改用 SOR（ω=1.7）迭代 60 次 + 上一帧压力热启动，收敛更快。
    现在液体能正确摊平成水洼，倾斜时整体流动。
+6. **粒子半径过大**：`pointSize` 系数从 2.6 降到 0.87（约 1/3），粒子点更精细。
+7. **越晃粒子越多 / 体积不稳定**：粒子总数固定为 4200，但 FLIP 粒子会被流场冲散或压扁，
+   导致占据空间忽大忽小（晃动铺满全屏、静置塌成薄层）。已加入"位置密度松弛"
+   （`relaxParticles()`）：统计每格粒子数，把过密格子的粒子推向较空的邻居，
+   维持约 4 个/格；配合膨胀撑起静水水位、速度上限 6 格/帧、阻尼 0.99，
+   以及降低陀螺仪惯性系数。现在水位稳定在约屏幕 45%，长时间不增长也不塌缩。
 
 ## 可调参数
 
 - `FluidRenderer.java`：`GRID_X` / `GRID_Y`（网格分辨率）、`PARTICLES`（粒子数）、
-  `forceScale`（重力强度）。降低这些值可在低端设备或模拟器上提升帧率。
-- `flip_solver.cpp`：`m_flipRatio`（FLIP/PIC 混合比例）、`project(60)` 的迭代次数、
-  `omega`（SOR 松弛因子，1.7）。
+  `forceScale`（重力强度）、`pointSize` 系数（0.87，粒子半径）。降低这些值可在低端设备或模拟器上提升帧率。
+- `flip_solver.cpp`：`m_flipRatio`（FLIP/PIC 混合比例，现 0.82）、`project(60)` 的迭代次数、
+  `omega`（SOR 松弛因子，1.7）、`relaxParticles()` 里的 `target`（每格目标粒子数，4）、
+  `maxSpeed`（速度上限，6）。
 
 ## 空间说明
 

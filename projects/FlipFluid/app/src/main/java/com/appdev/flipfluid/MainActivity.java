@@ -136,8 +136,8 @@ public class MainActivity extends Activity implements SensorEventListener {
 
             // Gyroscope adds dynamic inertia: flicking/rotating the phone
             // sloshes the fluid sideways. This is the gyroscope's contribution.
-            gx += event.values[2] * 0.18f;   // rotate about screen normal -> sideways
-            gy -= event.values[0] * 0.08f;   // rotate about X -> fore/aft
+            gx += event.values[2] * 0.10f;   // rotate about screen normal -> sideways
+            gy -= event.values[0] * 0.05f;   // rotate about X -> fore/aft
 
             // Clamp so a hard shake cannot blow up the solver.
             float mag = (float) Math.sqrt(gx * gx + gy * gy);

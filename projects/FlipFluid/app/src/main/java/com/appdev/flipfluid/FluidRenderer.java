@@ -125,7 +125,8 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     @Override
     public void onSurfaceChanged(GL10 gl, int width, int height) {
         GLES20.glViewport(0, 0, width, height);
-        pointSize = Math.max(2.0f, (width / (float) GRID_X) * 2.6f);
+        // Particle render radius reduced to ~1/3 of the previous size.
+        pointSize = Math.max(1.5f, (width / (float) GRID_X) * 0.87f);
     }
 
     @Override
