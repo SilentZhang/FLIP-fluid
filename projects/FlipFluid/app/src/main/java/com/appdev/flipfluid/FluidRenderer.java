@@ -244,6 +244,10 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
         program2D = createProgram(VERTEX_SHADER_2D, FRAGMENT_SHADER);
         program3D = createProgram(VERTEX_SHADER_3D, FRAGMENT_SHADER);
         cubeProgram = createProgram(CUBE_VERTEX_SHADER, CUBE_FRAGMENT_SHADER);
+        // A recreated EGL context invalidates the star's old program/VBO/texture
+        // handles. Drop them so the sprite rebuilds against the current context
+        // instead of drawing with stale (or aliased) object names.
+        starSprite.reset();
         starSprite.create();
 
         aPos2D = GLES20.glGetAttribLocation(program2D, "aPos");

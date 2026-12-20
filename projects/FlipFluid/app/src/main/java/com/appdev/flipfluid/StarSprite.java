@@ -118,6 +118,22 @@ public class StarSprite {
         meshBuffer.position(0);
     }
 
+    /**
+     * Forget GL handles that belong to a previous EGL context. When the
+     * GLSurfaceView context is recreated (Activity restart, app restored from
+     * background, coverage install, EGL context loss) the old object names are
+     * invalid in the new context and may even alias freshly generated buffers.
+     * Clearing the Java-side handles without calling glDelete lets {@link #create()}
+     * rebuild everything against the current context. Safe to call any time.
+     */
+    public void reset() {
+        program = 0;
+        aPos = -1; aNormal = -1; aUv = -1; aFace = -1;
+        uMVP = -1; uTex = -1;
+        vbo = 0;
+        texture = 0;
+    }
+
     /** Create GL resources. Must be called on the GL thread with a valid context. */
     public void create() {
         if (program != 0) return;
