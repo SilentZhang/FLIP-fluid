@@ -23,7 +23,7 @@ public class FluidRenderer implements GLSurfaceView.Renderer {
     public static final int PARTICLES = 4200;
     // Heart mode renders only a subset so individual gems are visible and the
     // flow reads clearly; blue rectangle keeps the full dense fluid.
-    private static final int HEART_PARTICLES = 1500;
+    private static final int HEART_PARTICLES = 600;
     // Up to four simultaneous ripples in 2D.
     private static final int MAX_RIPPLES = 4;
     private static final long RIPPLE_LIFETIME_NS = 2_600_000_000L;

@@ -544,32 +544,45 @@ void FlipSolver::advect(float dt) {
 }
 
 void FlipSolver::stepHeart(float dt) {
-    // Heart mode intentionally bypasses the whole FLIP pipeline.Pressure
-    // projection + per-frame density relaxation are what make a liquid settle
-    // into a pool and jitter into/out of clumps; a ruby heart should instead
-    // hold its shape. Each particle is loosely anchored to its sampled home
-    // position, with a slow collective swirl and a small personal drift so it
-    // shimmers and flows without ever collapsing or clumping.
+    // Heart mode bypasses FLIP entirely: pressure projection + density
+    // relaxation are what make a liquid settle into a pool and jitter into
+    // clumps — exactly what a ruby heart should never do.
+    //
+    // Instead, each particle's TARGET position = its home + a slow, smooth
+    // travelling wave. Because the wave is a function of the home position
+    // (not per-particle randomness), neighbouring gems move together like a
+    // real fluid, and the whole cloud keeps filling the heart. The wave is
+    // mirror-symmetric: horizontal displacement is odd in ux, vertical is
+    // even, so the two lobes stay exact mirrors at every instant.
     m_heartTime += dt * 0.016f;
+    const float t = m_heartTime;
 
-    const float spring = 0.020f;   // pull back toward home position
-    const float damping = 0.88f;   // strong damping => calm, no oscillation
-    const float drift = 0.013f;    // per-particle wander (visible but calm)
+    const float cx = static_cast<float>(m_nx) * 0.5f;
+    const float cy = static_cast<float>(m_ny) * 0.5f + 1.0f;
+    float scaleX, scaleY;
+    heartScales(m_nx, m_ny, m_aspect, scaleX, scaleY);
 
-    // No collective swirl: a rotation field biases the whole cloud sideways
-    // and tilts the heart (left/right lobes at different heights). Each gem
-    // instead wanders around its own home with a phase-locked drift, which is
-    // statistically symmetric and keeps the two lobes perfectly level.
+    const float spring = 0.13f;    // follow the moving target closely
+    const float damping = 0.80f;   // smooth, coherent, no abrupt clumping
+
     for (Particle& pt : m_particles) {
-        float targetVx = (pt.hx - pt.x) * spring;
-        float targetVy = (pt.hy - pt.y) * spring;
-        targetVx += std::sin(m_heartTime * 1.6f + pt.phase) * drift;
-        targetVy += std::cos(m_heartTime * 1.3f + pt.phase * 1.7f) * drift;
+        // Home position in normalised heart coordinates.
+        const float ux = (pt.hx - cx) / scaleX;
+        const float uy = (pt.hy - cy) / scaleY;
 
-        // Approach the target smoothly; damping kills any leftover energy so
-        // neighbouring particles never snap together then spring apart.
-        pt.vx = pt.vx * damping + targetVx * (1.0f - damping);
-        pt.vy = pt.vy * damping + targetVy * (1.0f - damping);
+        // Travelling wave: phase shifts with height so the flow visibly
+        // propagates. x displacement is odd in ux, y displacement even.
+        const float dx = ux * 0.16f * std::sin(t * 1.7f + uy * 3.2f);
+        const float dy = 0.11f * std::cos(t * 1.3f + uy * 2.6f)
+                         * (1.0f - 0.35f * ux * ux);
+
+        const float targetX = pt.hx + dx * scaleX;
+        const float targetY = pt.hy + dy * scaleY;
+
+        const float tvx = (targetX - pt.x) * spring;
+        const float tvy = (targetY - pt.y) * spring;
+        pt.vx = pt.vx * damping + tvx * (1.0f - damping);
+        pt.vy = pt.vy * damping + tvy * (1.0f - damping);
 
         pt.x += pt.vx * dt;
         pt.y += pt.vy * dt;
