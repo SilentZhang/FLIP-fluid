@@ -45,3 +45,11 @@ desktop.ini
 *.so
 *.log
 **/.icon-tmp/
+
+# 签名密钥 —— 绝不入库，丢失后 Google 也无法完全恢复
+/keys/
+*.jks
+*.keystore
+
+# 商店素材（可重新生成，放在 D:\AppDEV\store-assets）
+/store-assets/

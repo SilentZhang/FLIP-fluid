@@ -6,11 +6,13 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.TextView;
@@ -137,14 +139,28 @@ public class MainActivity extends Activity implements SensorEventListener {
 
         // Keep the fluid canvas edge-to-edge, but shift the overlay controls
         // into the safe area so labels and buttons are never hidden behind
-        // the system status / gesture-navigation bars.
+        // the system status / gesture-navigation bars. On targetSdk 36 the
+        // system enforces edge-to-edge, so use the modern Type-based insets
+        // API (the old getSystemWindowInset* methods are deprecated) with a
+        // fallback for older devices.
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            statusParams.topMargin = dp(16) + insets.getSystemWindowInsetTop();
+            int top;
+            int bottom;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.graphics.Insets bars =
+                        insets.getInsets(WindowInsets.Type.systemBars());
+                top = bars.top;
+                bottom = bars.bottom;
+            } else {
+                top = insets.getSystemWindowInsetTop();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            statusParams.topMargin = dp(16) + top;
             statusView.setLayoutParams(statusParams);
-            int bottom = dp(16) + insets.getSystemWindowInsetBottom();
-            viewParams.bottomMargin = bottom;
+            int bottomMargin = dp(16) + bottom;
+            viewParams.bottomMargin = bottomMargin;
             viewButton.setLayoutParams(viewParams);
-            buttonParams.bottomMargin = bottom;
+            buttonParams.bottomMargin = bottomMargin;
             resetButton.setLayoutParams(buttonParams);
             return insets;
         });
