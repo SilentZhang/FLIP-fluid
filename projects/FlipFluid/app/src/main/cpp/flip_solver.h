@@ -47,12 +47,14 @@ private:
     std::vector<float> m_vw;
     std::vector<float> m_p;       // pressure at cell centres : nx * ny
     std::vector<float> m_div;     // divergence at cell centres : nx * ny
+    std::vector<unsigned char> m_fluid; // 1 where a cell contains fluid : nx * ny
 
     int uIdx(int i, int j) const { return j * (m_nx + 1) + i; }
     int vIdx(int i, int j) const { return j * m_nx + i; }
     int pIdx(int i, int j) const { return j * m_nx + i; }
 
     void clearGrid();
+    void markFluidCells();
     void particlesToGrid();
     void applyForces(float gx, float gy, float dt);
     void project(int iterations);

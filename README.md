@@ -79,8 +79,10 @@ adb install D:\AppDEV\projects\FlipFluid\app\build\outputs\apk\debug\app-debug.a
 
 - **FLIP（Fluid Implicit Particle）混合算法**：粒子携带速度并随流场平流；
   速度通过 MAC 交错网格做 P2G（粒子→网格）→ 施加重力 → 压力投影使速度无散
-  （Jacobi 迭代 30 次）→ G2P（网格→粒子，95% FLIP + 5% PIC）→ 粒子平流与边界碰撞。
-  核心代码：`app/src/main/cpp/flip_solver.cpp`（C++ / NDK）。
+  （自由表面 SOR 迭代 60 次，上一帧压力热启动）→ G2P（网格→粒子，95% FLIP + 5% PIC）
+  → 粒子平流与边界碰撞。核心代码：`app/src/main/cpp/flip_solver.cpp`（C++ / NDK）。
+  压力只在流体单元求解，空气单元 p=0（自由表面），这样水堆高处底部压力大、
+  会向低处摊平，而不是被压成一条线。
 - **重力/陀螺仪**：`MainActivity` 用 `TYPE_ACCELEROMETER` 直接给出屏幕平面内的重力
   方向（稳定、不漂移），`TYPE_GYROSCOPE` 的角速度叠加甩动惯性力：晃动/旋转手机时
   液体会被甩向一侧。重力矢量经 JNI 传给 C++ 求解器。
@@ -96,12 +98,20 @@ adb install D:\AppDEV\projects\FlipFluid\app\build\outputs\apk\debug\app-debug.a
 3. **液体方向错误**：原先靠陀螺仪积分得到的倾角会漂移（平放时漂到 -150°），把液体推到
    顶部。已改用加速度计直接定重力方向，陀螺仪只负责甩动惯性。
 4. **着色器健壮性**：加入编译/链接状态检查；修正 `smoothstep` 参数顺序（edge0 < edge1）。
+5. **液体汇聚成一条线**：旧的压力投影把整个网格当成封闭满容器（全 Neumann 边界 +
+   30 次 Jacobi），静水压力建不起来，重力持续把粒子压到底部一条细线。已改为：
+   - 按粒子标记流体单元并做一次膨胀，保证压力区域连通；
+   - 压力只在流体单元求解，空气单元 p=0（自由表面 Dirichlet 边界）；
+   - 重力只施加在邻接流体的面上；
+   - 改用 SOR（ω=1.7）迭代 60 次 + 上一帧压力热启动，收敛更快。
+   现在液体能正确摊平成水洼，倾斜时整体流动。
 
 ## 可调参数
 
 - `FluidRenderer.java`：`GRID_X` / `GRID_Y`（网格分辨率）、`PARTICLES`（粒子数）、
   `forceScale`（重力强度）。降低这些值可在低端设备或模拟器上提升帧率。
-- `flip_solver.cpp`：`m_flipRatio`（FLIP/PIC 混合比例）、`project(30)` 的迭代次数。
+- `flip_solver.cpp`：`m_flipRatio`（FLIP/PIC 混合比例）、`project(60)` 的迭代次数、
+  `omega`（SOR 松弛因子，1.7）。
 
 ## 空间说明
 

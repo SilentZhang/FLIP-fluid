@@ -25,7 +25,8 @@ FlipSolver::FlipSolver(int nx, int ny, int particleCount)
       m_uw(static_cast<std::size_t>((nx + 1) * ny), 0.0f),
       m_vw(static_cast<std::size_t>(nx * (ny + 1)), 0.0f),
       m_p(static_cast<std::size_t>(nx * ny), 0.0f),
-      m_div(static_cast<std::size_t>(nx * ny), 0.0f) {
+      m_div(static_cast<std::size_t>(nx * ny), 0.0f),
+      m_fluid(static_cast<std::size_t>(nx * ny), 0) {
     reset();
 }
 
@@ -59,6 +60,8 @@ void FlipSolver::reset() {
         p.vy = 0.0f;
     }
     clearGrid();
+    std::fill(m_p.begin(), m_p.end(), 0.0f);
+    std::fill(m_div.begin(), m_div.end(), 0.0f);
 }
 
 void FlipSolver::clearGrid() {
@@ -66,8 +69,34 @@ void FlipSolver::clearGrid() {
     std::fill(m_v.begin(), m_v.end(), 0.0f);
     std::fill(m_uw.begin(), m_uw.end(), 0.0f);
     std::fill(m_vw.begin(), m_vw.end(), 0.0f);
-    std::fill(m_p.begin(), m_p.end(), 0.0f);
+    // m_p is intentionally kept across frames as a warm start for the
+    // pressure solve; air cells are zeroed in project().
     std::fill(m_div.begin(), m_div.end(), 0.0f);
+}
+
+void FlipSolver::markFluidCells() {
+    std::fill(m_fluid.begin(), m_fluid.end(), 0);
+    for (const Particle& pt : m_particles) {
+        int i = static_cast<int>(std::floor(pt.x));
+        int j = static_cast<int>(std::floor(pt.y));
+        i = std::max(0, std::min(m_nx - 1, i));
+        j = std::max(0, std::min(m_ny - 1, j));
+        m_fluid[pIdx(i, j)] = 1;
+    }
+    // One dilation pass closes holes between sparsely populated cells so the
+    // pressure region stays connected; otherwise isolated cells break the
+    // free-surface solve and the water never settles into a flat pool.
+    std::vector<unsigned char> dilated = m_fluid;
+    for (int j = 0; j < m_ny; ++j) {
+        for (int i = 0; i < m_nx; ++i) {
+            if (!m_fluid[pIdx(i, j)]) continue;
+            if (i > 0) dilated[pIdx(i - 1, j)] = 1;
+            if (i < m_nx - 1) dilated[pIdx(i + 1, j)] = 1;
+            if (j > 0) dilated[pIdx(i, j - 1)] = 1;
+            if (j < m_ny - 1) dilated[pIdx(i, j + 1)] = 1;
+        }
+    }
+    m_fluid.swap(dilated);
 }
 
 void FlipSolver::particlesToGrid() {
@@ -129,14 +158,24 @@ void FlipSolver::particlesToGrid() {
 }
 
 void FlipSolver::applyForces(float gx, float gy, float dt) {
+    // Gravity acts only on faces adjacent to fluid. Air faces stay at rest;
+    // this is what lets a free surface form instead of a full-box pressure field.
     for (int j = 0; j < m_ny; ++j) {
         for (int i = 1; i < m_nx; ++i) {
-            m_u[uIdx(i, j)] += gx * dt;
+            const bool fluidLeft = m_fluid[pIdx(i - 1, j)] != 0;
+            const bool fluidRight = m_fluid[pIdx(i, j)] != 0;
+            if (fluidLeft || fluidRight) {
+                m_u[uIdx(i, j)] += gx * dt;
+            }
         }
     }
     for (int j = 1; j < m_ny; ++j) {
         for (int i = 0; i < m_nx; ++i) {
-            m_v[vIdx(i, j)] += gy * dt;
+            const bool fluidBelow = m_fluid[pIdx(i, j - 1)] != 0;
+            const bool fluidAbove = m_fluid[pIdx(i, j)] != 0;
+            if (fluidBelow || fluidAbove) {
+                m_v[vIdx(i, j)] += gy * dt;
+            }
         }
     }
 }
@@ -152,44 +191,75 @@ void FlipSolver::project(int iterations) {
         m_v[vIdx(i, m_ny)] = 0.0f;
     }
 
-    // Divergence of the MAC grid.
+    // Divergence of the MAC grid, computed only where fluid exists.
     for (int j = 0; j < m_ny; ++j) {
         for (int i = 0; i < m_nx; ++i) {
-            m_div[pIdx(i, j)] =
+            const int c = pIdx(i, j);
+            if (!m_fluid[c]) { m_div[c] = 0.0f; continue; }
+            m_div[c] =
                 (m_u[uIdx(i + 1, j)] - m_u[uIdx(i, j)] +
                  m_v[vIdx(i, j + 1)] - m_v[vIdx(i, j)]) / m_h;
         }
     }
 
-    // Solve  laplacian(p) = divergence  with Jacobi iterations.
-    // Neumann boundary conditions are implemented by clamping neighbours.
-    std::fill(m_p.begin(), m_p.end(), 0.0f);
-    std::vector<float> pNext(static_cast<std::size_t>(m_nx * m_ny), 0.0f);
-    const float h2 = m_h * m_h;
+    // Free-surface pressure solve:
+    //  - air cells are held at p = 0 (Dirichlet) -> a real free surface;
+    //  - solid walls use mirrored Neumann (neighbour pressure = own pressure);
+    //  - m_p is warm-started from last frame, which converges far faster.
+    // SOR (omega > 1) is used because plain Jacobi needs hundreds of sweeps
+    // on a 48x72 grid; with too few sweeps the hydrostatic pressure never
+    // builds up and gravity simply squashes all particles into one line.
+    for (int c = 0; c < m_nx * m_ny; ++c) {
+        if (!m_fluid[c]) m_p[c] = 0.0f;
+    }
 
+    const float h2 = m_h * m_h;
+    const float omega = 1.7f;
     for (int k = 0; k < iterations; ++k) {
         for (int j = 0; j < m_ny; ++j) {
             for (int i = 0; i < m_nx; ++i) {
-                const float pl = m_p[pIdx(i > 0 ? i - 1 : i, j)];
-                const float pr = m_p[pIdx(i < m_nx - 1 ? i + 1 : i, j)];
-                const float pb = m_p[pIdx(i, j > 0 ? j - 1 : j)];
-                const float pt = m_p[pIdx(i, j < m_ny - 1 ? j + 1 : j)];
-                pNext[pIdx(i, j)] =
-                    (pl + pr + pb + pt - m_div[pIdx(i, j)] * h2) * 0.25f;
+                const int c = pIdx(i, j);
+                if (!m_fluid[c]) continue;
+
+                const float self = m_p[c];
+                const float pl = (i > 0)
+                        ? (m_fluid[pIdx(i - 1, j)] ? m_p[pIdx(i - 1, j)] : 0.0f)
+                        : self;
+                const float pr = (i < m_nx - 1)
+                        ? (m_fluid[pIdx(i + 1, j)] ? m_p[pIdx(i + 1, j)] : 0.0f)
+                        : self;
+                const float pb = (j > 0)
+                        ? (m_fluid[pIdx(i, j - 1)] ? m_p[pIdx(i, j - 1)] : 0.0f)
+                        : self;
+                const float pt = (j < m_ny - 1)
+                        ? (m_fluid[pIdx(i, j + 1)] ? m_p[pIdx(i, j + 1)] : 0.0f)
+                        : self;
+
+                const float target = (pl + pr + pb + pt - m_div[c] * h2) * 0.25f;
+                m_p[c] = self + omega * (target - self);
             }
         }
-        m_p.swap(pNext);
     }
 
-    // Subtract the pressure gradient -> divergence-free velocity.
+    // Subtract the pressure gradient on fluid-adjacent faces only.
     for (int j = 0; j < m_ny; ++j) {
         for (int i = 1; i < m_nx; ++i) {
-            m_u[uIdx(i, j)] -= (m_p[pIdx(i, j)] - m_p[pIdx(i - 1, j)]) / m_h;
+            const bool fl = m_fluid[pIdx(i - 1, j)] != 0;
+            const bool fr = m_fluid[pIdx(i, j)] != 0;
+            if (!fl && !fr) continue;
+            const float pL = fl ? m_p[pIdx(i - 1, j)] : 0.0f;
+            const float pR = fr ? m_p[pIdx(i, j)] : 0.0f;
+            m_u[uIdx(i, j)] -= (pR - pL) / m_h;
         }
     }
     for (int j = 1; j < m_ny; ++j) {
         for (int i = 0; i < m_nx; ++i) {
-            m_v[vIdx(i, j)] -= (m_p[pIdx(i, j)] - m_p[pIdx(i, j - 1)]) / m_h;
+            const bool fb = m_fluid[pIdx(i, j - 1)] != 0;
+            const bool ft = m_fluid[pIdx(i, j)] != 0;
+            if (!fb && !ft) continue;
+            const float pB = fb ? m_p[pIdx(i, j - 1)] : 0.0f;
+            const float pT = ft ? m_p[pIdx(i, j)] : 0.0f;
+            m_v[vIdx(i, j)] -= (pT - pB) / m_h;
         }
     }
 }
@@ -282,9 +352,10 @@ void FlipSolver::advect(float dt) {
 
 void FlipSolver::step(float gx, float gy, float dt) {
     clearGrid();
+    markFluidCells();
     particlesToGrid();
     applyForces(gx, gy, dt);
-    project(30);
+    project(60);
     gridToParticles(m_flipRatio);
     advect(dt);
 }
