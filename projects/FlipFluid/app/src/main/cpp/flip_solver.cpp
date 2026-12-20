@@ -42,6 +42,7 @@ FlipSolver::FlipSolver(int nx, int ny, int particleCount)
       m_flipRatio(0.82f),
       m_shape(0),
       m_aspect(0.5f), // sensible portrait default; overwritten by onSurfaceChanged
+      m_heartTime(0.0f),
       m_particles(static_cast<std::size_t>(particleCount)),
       m_u(static_cast<std::size_t>((nx + 1) * ny), 0.0f),
       m_v(static_cast<std::size_t>(nx * (ny + 1)), 0.0f),
@@ -151,6 +152,8 @@ void FlipSolver::reset() {
             Particle& p = m_particles[index++];
             p.x = x; p.y = y;
             p.vx = 0.0f; p.vy = 0.0f;
+            p.hx = x; p.hy = y;                 // anchor for the calm drift
+            p.phase = rand01() * 6.2831853f;   // distinct animation phase
         }
         // Fallback for any not placed (should be rare): centre of the heart.
         while (index < m_particles.size()) {
@@ -158,6 +161,8 @@ void FlipSolver::reset() {
             p.x = cx + (rand01() * 2.0f - 1.0f) * 2.0f;
             p.y = cy + (rand01() * 2.0f - 1.0f) * 2.0f;
             p.vx = 0.0f; p.vy = 0.0f;
+            p.hx = p.x; p.hy = p.y;
+            p.phase = rand01() * 6.2831853f;
         }
     } else {
         // Dam-break style initial block in the lower-left area.
@@ -176,6 +181,8 @@ void FlipSolver::reset() {
                 p.y = y + rand01() * 0.16f;
                 p.vx = 0.0f;
                 p.vy = 0.0f;
+                p.hx = p.x; p.hy = p.y;
+                p.phase = rand01() * 6.2831853f;
             }
         }
         while (index < m_particles.size()) {
@@ -184,6 +191,8 @@ void FlipSolver::reset() {
             p.y = bottom + rand01() * (top - bottom);
             p.vx = 0.0f;
             p.vy = 0.0f;
+            p.hx = p.x; p.hy = p.y;
+            p.phase = rand01() * 6.2831853f;
         }
     }
     clearGrid();
@@ -530,7 +539,49 @@ void FlipSolver::advect(float dt) {
     }
 }
 
+void FlipSolver::stepHeart(float dt) {
+    // Heart mode intentionally bypasses the whole FLIP pipeline.Pressure
+    // projection + per-frame density relaxation are what make a liquid settle
+    // into a pool and jitter into/out of clumps; a ruby heart should instead
+    // hold its shape. Each particle is loosely anchored to its sampled home
+    // position, with a slow collective swirl and a small personal drift so it
+    // shimmers and flows without ever collapsing or clumping.
+    m_heartTime += dt * 0.016f;
+    const float cx = static_cast<float>(m_nx) * 0.5f;
+    const float cy = static_cast<float>(m_ny) * 0.5f + 1.0f;
+
+    const float spring = 0.020f;   // pull back toward home position
+    const float damping = 0.88f;   // strong damping => calm, no oscillation
+    const float swirl = 0.0025f;   // slow rotation around the heart centre
+    const float drift = 0.006f;    // gentle per-particle wander
+
+    for (Particle& pt : m_particles) {
+        // Velocity target: spring home + tangential swirl about the centre +
+        // a slow per-particle wander driven by its own phase.
+        const float dx = pt.x - cx;
+        const float dy = pt.y - cy;
+        float targetVx = (pt.hx - pt.x) * spring - dy * swirl;
+        float targetVy = (pt.hy - pt.y) * spring + dx * swirl;
+        targetVx += std::sin(m_heartTime * 1.3f + pt.phase) * drift;
+        targetVy += std::cos(m_heartTime * 1.1f + pt.phase * 1.7f) * drift;
+
+        // Approach the target smoothly; damping kills any leftover energy so
+        // neighbouring particles never snap together then spring apart.
+        pt.vx = pt.vx * damping + targetVx * (1.0f - damping);
+        pt.vy = pt.vy * damping + targetVy * (1.0f - damping);
+
+        pt.x += pt.vx * dt;
+        pt.y += pt.vy * dt;
+        constrainToDomain(pt);
+    }
+}
+
 void FlipSolver::step(float gx, float gy, float dt) {
+    if (m_shape == 1) {
+        // Calm, shape-preserving heart: no gravity, no pressure, no relaxation.
+        stepHeart(dt);
+        return;
+    }
     clearGrid();
     markFluidCells();
     particlesToGrid();

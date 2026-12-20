@@ -34,7 +34,13 @@ public class MainActivity extends Activity implements SensorEventListener {
     private TextView statusView;
     private Button viewButton;
 
-    private static final float SHAKE_THRESHOLD = 6.5f;   // m/s^2 of linear accel
+    // Shake-to-heart must take a deliberate burst of several hard shakes, not
+    // one bump from a firm grip. Hysteresis (HIGH arms a peak, LOW re-arms)
+    // keeps one continuous motion from counting as multiple peaks.
+    private static final float SHAKE_PEAK_HIGH = 9.5f;   // m/s^2 linear accel
+    private static final float SHAKE_PEAK_LOW = 4.0f;    // must drop below to re-arm
+    private static final int SHAKE_PEAKS_REQUIRED = 3;   // peaks inside the window
+    private static final long SHAKE_WINDOW_MS = 1200;    // window holding the peaks
     private static final long SHAKE_COOLDOWN_MS = 1500;
     private static final long SHAKE_STARTUP_GUARD_MS = 2500;
     // After a violent shake, ignore view-button taps for a short window. A
@@ -48,6 +54,9 @@ public class MainActivity extends Activity implements SensorEventListener {
     private long lastStatusUpdate = 0;
     private long lastShakeTimeMs = 0;
     private long lastMotionTimeMs = 0;
+    private int shakePeakCount = 0;
+    private boolean shakePeakArmed = true;
+    private long shakeWindowStartMs = 0;
     private long appStartTimeMs = System.currentTimeMillis();
     private boolean gravityInitialized = false;
     private int currentMode = 0; // 0 = blue rectangle, 1 = ruby heart
@@ -247,7 +256,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
             // Record strong motion in every view so the view button can lock
             // briefly and a firm grip cannot accidentally toggle the view.
-            if (motion > SHAKE_THRESHOLD) {
+            if (motion > SHAKE_PEAK_HIGH) {
                 lastMotionTimeMs = nowMs;
             }
 
@@ -255,10 +264,27 @@ public class MainActivity extends Activity implements SensorEventListener {
             // nor dragging may ever change the container shape or the view.
             if (is3D) return;
 
-            if (motion > SHAKE_THRESHOLD && nowMs - lastShakeTimeMs > SHAKE_COOLDOWN_MS) {
-                lastShakeTimeMs = nowMs;
-                currentMode = (currentMode == 0) ? 1 : 0;
-                renderer.setShape(currentMode);
+            // Hysteresis: a peak only counts once motion has dropped back
+            // below the low threshold, so one sustained shove is one peak.
+            if (motion < SHAKE_PEAK_LOW) {
+                shakePeakArmed = true;
+            }
+
+            if (motion > SHAKE_PEAK_HIGH && shakePeakArmed) {
+                shakePeakArmed = false;
+                // A fresh burst restarts the counting window.
+                if (nowMs - shakeWindowStartMs > SHAKE_WINDOW_MS) {
+                    shakeWindowStartMs = nowMs;
+                    shakePeakCount = 0;
+                }
+                shakePeakCount++;
+                if (shakePeakCount >= SHAKE_PEAKS_REQUIRED
+                        && nowMs - lastShakeTimeMs > SHAKE_COOLDOWN_MS) {
+                    lastShakeTimeMs = nowMs;
+                    shakePeakCount = 0;
+                    currentMode = (currentMode == 0) ? 1 : 0;
+                    renderer.setShape(currentMode);
+                }
             }
         } else if (event.sensor.getType() == Sensor.TYPE_GYROSCOPE) {
             // The accelerometer's specific force points opposite to gravity.

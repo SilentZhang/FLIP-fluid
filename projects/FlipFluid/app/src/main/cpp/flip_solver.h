@@ -13,6 +13,9 @@ struct Particle {
     float y;
     float vx;
     float vy;
+    float hx;     // home position (heart mode): anchor for the gentle spring
+    float hy;
+    float phase;  // per-particle animation phase for calm drifting
 };
 
 class FlipSolver {
@@ -48,6 +51,7 @@ private:
     float m_flipRatio;
     int m_shape;              // 0 = rectangle, 1 = heart
     float m_aspect;           // screen width / height, for heart aspect compensation
+    float m_heartTime;        // animation clock for the calm heart drift
 
     std::vector<Particle> m_particles;
 
@@ -74,6 +78,10 @@ private:
     void gridToParticles(float flipRatio);
     void advect(float dt);
     void relaxParticles();
+    // Heart mode uses a calm, independent drift instead of the FLIP pipeline:
+    // particles stay spread across the heart, gently hovering near their home
+    // spot with a slow swirl, so they never collapse to the bottom or clump.
+    void stepHeart(float dt);
 
     // Signed value of the heart implicit curve at a world-space point.
     // Negative inside, positive outside. Units are grid cells.
